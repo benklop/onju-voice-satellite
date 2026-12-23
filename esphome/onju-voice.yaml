@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.8.0  # esphome-audio-stack v2026.9.x targets ESPHome 2026.8
   project:
     name: benklop.onju_voice_satellite
-    version: "2.3.0"
+    version: "2.3.1"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -164,10 +164,10 @@ time:
 # music is not 100%. Overlay rx_mic_slots: [right, left] if BSS is inverted.
 
 external_components:
-  # TEST BRANCH: upstream v2026.9.2 + idle_dma_alloc opt-out (our
-  # idle_teardown fix rebased onto current upstream main). Once accepted
+  # Upstream v2026.9.2 + idle_dma_alloc opt-out + retry after a failed I2S
+  # start (upstream latches an error until reboot). Once both are accepted
   # upstream, revert to github://n-IA-hane/esphome-audio-stack@<release>.
-  - source: github://benklop/esphome-audio-stack@feat/idle-dma-alloc
+  - source: github://benklop/esphome-audio-stack@feat/i2s-error-recovery
     components: [esp_audio_stack, esp_afe]
     refresh: always
 
@@ -925,6 +925,33 @@ globals:
     type: int
     restore_value: false
     initial_value: "0"
+
+# --- Wake word watchdog ---
+
+interval:
+  # If the mic fails to start (internal RAM exhausted), MWW still reports
+  # itself as running but never asks for the mic again. Restart it.
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            and:
+              - micro_wake_word.is_running
+              - not:
+                  microphone.is_capturing:
+              - not:
+                  voice_assistant.is_running
+          then:
+            - logger.log:
+                level: WARN
+                format: "Wake word running without a microphone; restarting it"
+            - micro_wake_word.stop
+            - wait_until:
+                condition:
+                  not:
+                    micro_wake_word.is_running
+                timeout: 3s
+            - script.execute: start_wake_word
 
 # --- Scripts ---
 
