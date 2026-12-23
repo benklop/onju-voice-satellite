@@ -930,38 +930,37 @@ globals:
     initial_value: "0"
 
 # --- Wake word watchdog ---
-# A failed audio start (internal RAM exhausted) can leave MWW or the voice
-# assistant waiting forever on a mic that is not there. Act only after three
-# bad checks in a row so normal start/stop transitions are never disturbed.
+# The mic driver retries a failed start by itself. This covers the rest: MWW
+# stopped by an error, or an audio stack that died behind a "running" mic.
 
 interval:
   - interval: 5s
     then:
       - lambda: |-
           static uint8_t deaf_checks = 0;
-          static uint8_t stuck_checks = 0;
           const bool capturing = id(onju_mic).is_running() && id(i2s_shared).is_running();
           const bool va_running = id(va).is_running();
+          // Alarms and timers pause the wake word on purpose.
           const bool wanted = !id(mute_switch).state && id(use_wake_word).state &&
+                              !id(alarm_active) && !id(timer_alarm_active) &&
                               api::global_api_server->is_connected();
-
-          const bool deaf = wanted && !va_running && !(id(mww).is_running() && capturing);
-          deaf_checks = deaf ? deaf_checks + 1 : 0;
-          if (deaf_checks >= 3) {
+          // A turn also runs without a mic while thinking or replying; that
+          // only counts once it has lasted longer than any real one.
+          const bool healthy = va_running
+                                   ? capturing || id(onju_media_player).state ==
+                                                      media_player::MEDIA_PLAYER_STATE_ANNOUNCING
+                                   : id(mww).is_running() && capturing;
+          if (!wanted || healthy) {
             deaf_checks = 0;
+            return;
+          }
+          deaf_checks++;
+          if (deaf_checks >= 36) {  // 3 minutes
+            ESP_LOGE("watchdog", "Still no live microphone; rebooting");
+            App.safe_reboot();
+          } else if (!va_running && deaf_checks % 3 == 0) {
             ESP_LOGW("watchdog", "Wake word has no live microphone; restarting it");
             id(restart_wake_word).execute();
-          }
-
-          // va_active is set once listening starts, so this is a turn whose mic
-          // never opened, not one that is thinking or speaking.
-          const bool stuck = va_running && !capturing && !id(va_active) &&
-                             id(onju_media_player).state != media_player::MEDIA_PLAYER_STATE_ANNOUNCING;
-          stuck_checks = stuck ? stuck_checks + 1 : 0;
-          if (stuck_checks >= 3) {
-            stuck_checks = 0;
-            ESP_LOGW("watchdog", "Voice assistant never got the microphone; stopping it");
-            id(va).request_stop();
           }
 
 # --- Scripts ---
@@ -1148,7 +1147,15 @@ script:
                 - micro_wake_word.is_running
                 - microphone.is_capturing:
           timeout: 3s
-      - script.execute: start_wake_word
+      # Not start_wake_word: it skips the start while the mic is capturing.
+      - if:
+          condition:
+            and:
+              - binary_sensor.is_off: mute_switch
+              - switch.is_on: use_wake_word
+          then:
+            - micro_wake_word.start
+            - script.execute: reset_led
 
   - id: stop_wake_word
     then:
