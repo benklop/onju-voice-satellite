@@ -939,7 +939,12 @@ interval:
       - lambda: |-
           static uint8_t deaf_checks = 0;
           const bool capturing = id(onju_mic).is_running() && id(i2s_shared).is_running();
+          static bool was_va_running = false;
           const bool va_running = id(va).is_running();
+          if (va_running != was_va_running) {
+            was_va_running = va_running;
+            deaf_checks = 0;
+          }
           // Alarms and timers pause the wake word on purpose.
           const bool wanted = !id(mute_switch).state && id(use_wake_word).state &&
                               !id(alarm_active) && !id(timer_alarm_active) &&
