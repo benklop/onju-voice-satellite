@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.8.0  # esphome-audio-stack v2026.9.x targets ESPHome 2026.8
   project:
     name: benklop.onju_voice_satellite
-    version: "2.3.3"
+    version: "2.4.0"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -309,9 +309,32 @@ micro_wake_word:
   models:
     - model: okay_nabu
     - model: hey_jarvis
+    # Only enabled while an alarm or timer rings (update_stop_word).
+    - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
+      id: stop_word
+      internal: true
   on_wake_word_detected:
-    - voice_assistant.start:
-        wake_word: !lambda return wake_word;
+    - if:
+        condition:
+          lambda: return id(alarm_active) || id(timer_alarm_active);
+        then:
+          # Any wake word, or "stop", silences what is ringing.
+          - if:
+              condition:
+                lambda: return id(alarm_active);
+              then:
+                - script.execute: alarm_clock_dismiss
+          - if:
+              condition:
+                lambda: return id(timer_alarm_active);
+              then:
+                - script.execute: dismiss_alarm
+          # Detection stops the engine while the mic is still capturing, so
+          # start_wake_word would skip the start.
+          - script.execute: restart_wake_word
+        else:
+          - voice_assistant.start:
+              wake_word: !lambda return wake_word;
 
 # --- Voice Assistant ---
 
@@ -327,7 +350,12 @@ voice_assistant:
   on_client_connected:
     - script.execute: start_wake_word
   on_client_disconnected:
-    - script.execute: stop_wake_word
+    # Silencing an alarm or timer by voice works without Home Assistant.
+    - if:
+        condition:
+          lambda: return !id(alarm_active) && !id(timer_alarm_active);
+        then:
+          - script.execute: stop_wake_word
 
   on_listening:
     - lambda: id(va_active) = true;
@@ -710,6 +738,7 @@ switch:
       - lambda: |-
           id(alarm_active) = false;
           id(alarm_snoozed) = false;
+      - script.execute: update_stop_word
       - script.execute: start_wake_word
       - lambda: |-
           id(alarm_status).publish_state("idle");
@@ -945,10 +974,9 @@ interval:
             was_va_running = va_running;
             deaf_checks = 0;
           }
-          // Alarms and timers pause the wake word on purpose.
+          const bool ringing = id(alarm_active) || id(timer_alarm_active);
           const bool wanted = !id(mute_switch).state && id(use_wake_word).state &&
-                              !id(alarm_active) && !id(timer_alarm_active) &&
-                              api::global_api_server->is_connected();
+                              (ringing || api::global_api_server->is_connected());
           // A turn also runs without a mic while thinking or replying; that
           // only counts once it has lasted longer than any real one.
           const bool healthy = va_running
@@ -961,6 +989,10 @@ interval:
             return;
           }
           deaf_checks++;
+          // A reboot forgets a ringing or snoozed alarm, so only restart then.
+          if (deaf_checks >= 36 && (ringing || id(alarm_snoozed))) {
+            deaf_checks = 33;
+          }
           if (deaf_checks >= 36) {  // 3 minutes
             ESP_LOGE("watchdog", "Still no live microphone; rebooting");
             App.safe_reboot();
@@ -1078,7 +1110,8 @@ script:
     mode: single
     then:
       - lambda: id(timer_alarm_active) = true;
-      - script.execute: stop_wake_word
+      - script.execute: update_stop_word
+      - script.execute: start_wake_word
       - script.execute: reset_led
       - while:
           condition:
@@ -1122,6 +1155,7 @@ script:
           if (id(active_timer_count) == 0) {
             id(timer_status).publish_state("idle");
           }
+      - script.execute: update_stop_word
       - script.execute: start_wake_word
       - script.execute: reset_led
 
@@ -1162,6 +1196,16 @@ script:
           then:
             - micro_wake_word.start
             - script.execute: reset_led
+
+  - id: update_stop_word
+    then:
+      - if:
+          condition:
+            lambda: return id(alarm_active) || id(timer_alarm_active);
+          then:
+            - micro_wake_word.enable_model: stop_word
+          else:
+            - micro_wake_word.disable_model: stop_word
 
   - id: stop_wake_word
     then:
@@ -1241,7 +1285,8 @@ script:
             ->make_call()
             .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_STOP)
             .perform();
-      - script.execute: stop_wake_word
+      - script.execute: update_stop_word
+      - script.execute: start_wake_word
       - lambda: |-
           id(alarm_status).publish_state("ringing");
       - script.execute: reset_led
@@ -1295,6 +1340,7 @@ script:
           snprintf(buf, sizeof(buf), "snoozed:%02d:%02d",
                    id(alarm_snooze_target_hour), id(alarm_snooze_target_min));
           id(alarm_status).publish_state(buf);
+      - script.execute: update_stop_word
       - light.turn_on:
           id: top_led
           red: 0%
@@ -1315,6 +1361,7 @@ script:
       - lambda: |-
           id(alarm_active) = false;
           id(alarm_snoozed) = false;
+      - script.execute: update_stop_word
       - if:
           condition:
             switch.is_on: alarm_enabled

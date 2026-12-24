@@ -141,8 +141,8 @@ The Onju Voice has a built-in alarm clock with NVS persistence (survives power l
 | Mode | Short press (center) | Long press (1-5s) | Voice "stop" |
 |------|---------------------|--------------------|--------------|
 | Touch = snooze, voice = stop | Snooze | — | Dismiss |
-| Touch = snooze, hold = stop | Snooze | Dismiss | — |
-| Touch = stop | Dismiss | — | — |
+| Touch = snooze, hold = stop | Snooze | Dismiss | Dismiss |
+| Touch = stop | Dismiss | — | Dismiss |
 
 ### Tones
 
@@ -165,7 +165,7 @@ When the alarm fires, it takes priority over everything:
 - Stops the voice assistant if active
 - Dismisses any ringing timer alarm
 - Stops media playback
-- Wake word detection is paused during the alarm
+- Wake word detection stays on: say "stop" or any wake word to silence the alarm (this stops it; it does not snooze)
 
 ## Voice Alarm Scheduling
 
@@ -248,7 +248,7 @@ The alarm sound when a timer expires is configurable via the **Timer Tone** sele
 
 ### Dismissing
 
-Tap the center touch pad, or say "cancel the timer" / "stop".
+Tap the center touch pad, or say "stop" or any wake word.
 
 ### Status sensor
 
@@ -270,7 +270,7 @@ The mic stays up while music or TTS plays. Say the wake word during playback; yo
 
 Software echo cancellation (ESP-SR) is on the mic path. It is not an XMOS chip: barge-in works, wake word during loud music is not guaranteed. If it misses, tap the center pad — that still stops music and starts listening.
 
-Alarms still pause wake word until you dismiss or snooze.
+Alarms and timers keep listening too, so you can say "stop".
 
 ### Music playback light
 
