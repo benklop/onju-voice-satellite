@@ -32,3 +32,9 @@ def test_inference_yields_to_the_tone_only_while_ringing():
     assert "vTaskPrioritySet(task, 1)" in tone
     # Every play is directly followed by it.
     assert YAML.count("- rtttl.play:") == YAML.count("- script.execute: yield_to_tone\n            - wait_until:")
+
+
+def test_tones_give_the_shared_volume_back():
+    rtttl = YAML[YAML.index("\nrtttl:\n") :].split("\nmicro_wake_word:\n", 1)[0]
+    after = rtttl.split("on_finished_playback:", 1)[1]
+    assert "id(i2s_speaker).set_volume(id(onju_media_player).volume)" in after

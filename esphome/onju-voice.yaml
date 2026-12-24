@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.8.0  # esphome-audio-stack v2026.9.x targets ESPHome 2026.8
   project:
     name: benklop.onju_voice_satellite
-    version: "2.4.4"
+    version: "2.4.5"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -308,6 +308,10 @@ rtttl:
   id: buzzer
   speaker: alert_speaker
   gain: 0.8
+  # Playing a tone sets the output volume, which music and replies share, to the
+  # gain above. Give it back.
+  on_finished_playback:
+    - lambda: id(i2s_speaker).set_volume(id(onju_media_player).volume);
 
 # --- Wake word (on-device) ---
 
