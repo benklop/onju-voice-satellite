@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.12.0  # required by esphome-audio-stack v2026.12.x
   project:
     name: benklop.onju_voice_satellite
-    version: "2.5.0"
+    version: "2.5.1"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -208,10 +208,10 @@ esp_audio_stack:
   buffers_in_psram: true
   # Save ~12 KB of internal RAM at the cost of PSRAM bandwidth.
   audio_task_stack_in_psram: true  # ~8 KB internal recovered
-  aec_ref_ring_in_psram: true  # ~4 KB internal recovered (120 ms @ 16 kHz)
   processor_id: afe_processor
-  aec_reference: ring_buffer
-  aec_reference_buffer_ms: 120
+  # The ring_buffer mode falls behind by whole frames when the microphone
+  # restarts (after every reply), and then cancels nothing.
+  aec_reference: previous_frame
 
 microphone:
   - platform: esp_audio_stack
