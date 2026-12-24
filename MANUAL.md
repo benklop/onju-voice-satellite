@@ -276,6 +276,10 @@ Alarms and timers keep listening too, so you can say "stop".
 
 The teal LED during music playback can be toggled with the **Music Playback Light** switch.
 
+### Speaker sound
+
+The **Speaker EQ** switch evens out the sound of the Nest Mini shell: more bass and treble, less boxy. It is on by default and can be switched while something plays.
+
 ## Firmware Updates
 
 Updates go through ESPHome Dashboard (compile + OTA) after the first USB flash.

@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.12.0  # required by esphome-audio-stack v2026.12.x
   project:
     name: benklop.onju_voice_satellite
-    version: "2.5.2"
+    version: "2.6.0"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -169,9 +169,9 @@ time:
 
 external_components:
   # Upstream v2026.12.2 + collecting two frames before playback starts, which
-  # keeps the start of a sound intact. Once that is accepted upstream, use
+  # keeps the start of a sound intact, and speaker_eq. Once both are upstream, use
   # github://n-IA-hane/esphome-audio-stack@<release>.
-  - source: github://benklop/esphome-audio-stack@port/v2026.12.2
+  - source: github://benklop/esphome-audio-stack@feat/speaker-eq
     components: [esp_audio_stack, esp_afe]
     refresh: always
 
@@ -212,6 +212,21 @@ esp_audio_stack:
   # The ring_buffer mode falls behind by whole frames when the microphone
   # restarts (after every reply), and then cancels nothing.
   aec_reference: previous_frame
+  # Measured with sweeps between two units: the shell is boomy around 800 Hz,
+  # weak below 200 Hz and dull at 6-10 kHz. Boosts stay under 5 dB on purpose.
+  speaker_eq:
+    - type: high_pass  # the driver cannot reproduce anything below this
+      frequency: 90Hz
+    - type: low_shelf
+      frequency: 240Hz
+      gain: 5dB
+    - type: peak
+      frequency: 760Hz
+      gain: -3.3dB
+    - type: peak
+      frequency: 7500Hz
+      q: 1.0
+      gain: 4.5dB
 
 microphone:
   - platform: esp_audio_stack
@@ -753,6 +768,17 @@ switch:
       - script.execute: reset_led
     on_turn_off:
       - script.execute: reset_led
+
+  - platform: template
+    name: Speaker EQ
+    id: speaker_eq_switch
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - lambda: id(i2s_shared).set_speaker_eq_enabled(true);
+    on_turn_off:
+      - lambda: id(i2s_shared).set_speaker_eq_enabled(false);
 
   - platform: template
     name: Timer LED Countdown
