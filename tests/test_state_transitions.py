@@ -83,6 +83,11 @@ class Device:
             self.mic_capturing = True
             self._log("mww.start")
 
+    @property
+    def stop_word_enabled(self):
+        """update_stop_word: the "stop" model only runs while something rings"""
+        return self.alarm_active or self.timer_alarm_active
+
     def restart_wake_word(self):
         self.stop_wake_word()
         self.start_wake_word()
@@ -102,7 +107,7 @@ class Device:
         self.start_wake_word()
 
     def on_wake_word_detected(self):
-        """MWW detects a wake word"""
+        """MWW detects a wake word, or "stop" while something rings"""
         self._log("on_wake_word_detected")
         if self.alarm_active or self.timer_alarm_active:
             if self.alarm_active:
@@ -849,12 +854,15 @@ class TestAlarmClockLifecycle:
         assert d.alarm_enabled is True
 
     def test_voice_silences_alarm(self):
-        """Any wake word ends a ringing alarm without starting a turn"""
+        """Any wake word or "stop" ends a ringing alarm without starting a turn"""
         d = Device(use_wake_word=True)
         d.on_client_connected()
+        assert d.stop_word_enabled is False
         d.alarm_ring()
+        assert d.stop_word_enabled is True
         d.on_wake_word_detected()
         assert d.alarm_active is False
+        assert d.stop_word_enabled is False
         assert d.voice_assistant == VoiceAssistantState.IDLE
         assert d.mww == MWWState.RUNNING
 
