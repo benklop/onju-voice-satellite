@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.8.0  # esphome-audio-stack v2026.9.x targets ESPHome 2026.8
   project:
     name: benklop.onju_voice_satellite
-    version: "2.4.2"
+    version: "2.4.3"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -316,16 +316,14 @@ micro_wake_word:
   models:
     - model: okay_nabu
     - model: hey_jarvis
-    # Only enabled while an alarm or timer rings (update_stop_word).
-    - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
-      id: stop_word
-      internal: true
+    # Keep to two active models: a third (such as "stop") starves the tone
+    # generator and alarms stutter.
   on_wake_word_detected:
     - if:
         condition:
           lambda: return id(alarm_active) || id(timer_alarm_active);
         then:
-          # Any wake word, or "stop", silences what is ringing.
+          # Any wake word silences what is ringing.
           - if:
               condition:
                 lambda: return id(alarm_active);
@@ -745,7 +743,6 @@ switch:
       - lambda: |-
           id(alarm_active) = false;
           id(alarm_snoozed) = false;
-      - script.execute: update_stop_word
       - script.execute: start_wake_word
       - lambda: |-
           id(alarm_status).publish_state("idle");
@@ -1117,7 +1114,6 @@ script:
     mode: single
     then:
       - lambda: id(timer_alarm_active) = true;
-      - script.execute: update_stop_word
       - script.execute: start_wake_word
       - script.execute: reset_led
       - while:
@@ -1151,7 +1147,7 @@ script:
             - wait_until:
                 not:
                   rtttl.is_playing:
-            # Quiet gap: the tone drowns out "stop" at the mics.
+            # Quiet gap: the tone drowns out the wake word at the mics.
             - delay: 2500ms
 
   - id: dismiss_alarm
@@ -1163,7 +1159,6 @@ script:
           if (id(active_timer_count) == 0) {
             id(timer_status).publish_state("idle");
           }
-      - script.execute: update_stop_word
       - script.execute: start_wake_word
       - script.execute: reset_led
 
@@ -1204,16 +1199,6 @@ script:
           then:
             - micro_wake_word.start
             - script.execute: reset_led
-
-  - id: update_stop_word
-    then:
-      - if:
-          condition:
-            lambda: return id(alarm_active) || id(timer_alarm_active);
-          then:
-            - micro_wake_word.enable_model: stop_word
-          else:
-            - micro_wake_word.disable_model: stop_word
 
   - id: stop_wake_word
     then:
@@ -1293,7 +1278,6 @@ script:
             ->make_call()
             .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_STOP)
             .perform();
-      - script.execute: update_stop_word
       - script.execute: start_wake_word
       - lambda: |-
           id(alarm_status).publish_state("ringing");
@@ -1329,7 +1313,7 @@ script:
             - wait_until:
                 not:
                   rtttl.is_playing:
-            # Quiet gap: the tone drowns out "stop" at the mics.
+            # Quiet gap: the tone drowns out the wake word at the mics.
             - delay: 2500ms
 
   - id: alarm_snooze
@@ -1349,7 +1333,6 @@ script:
           snprintf(buf, sizeof(buf), "snoozed:%02d:%02d",
                    id(alarm_snooze_target_hour), id(alarm_snooze_target_min));
           id(alarm_status).publish_state(buf);
-      - script.execute: update_stop_word
       - light.turn_on:
           id: top_led
           red: 0%
@@ -1370,7 +1353,6 @@ script:
       - lambda: |-
           id(alarm_active) = false;
           id(alarm_snoozed) = false;
-      - script.execute: update_stop_word
       - if:
           condition:
             switch.is_on: alarm_enabled
