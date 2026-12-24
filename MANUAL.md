@@ -264,13 +264,19 @@ The `Timer Status` text sensor reports:
 
 The Onju Voice appears as a standard Home Assistant media player. You can stream audio to it from any HA integration that supports media players — Music Assistant, Spotify, TTS, media browser, etc.
 
+### Speaker groups and stereo pairs
+
+With Music Assistant 2.11 or newer the speaker is also found as a Sendspin player. Sendspin players stay in step with each other, so they can be grouped or joined as a stereo pair: open one speaker's settings in Music Assistant, then **Output protocols**, the menu of its Sendspin output, **Make multi-channel player…**.
+
+Sendspin is still marked as a preview by both projects. Any Music Assistant server on your network can find and play to the speaker.
+
 ### Duplex playback
 
 The mic stays up while music or TTS plays. Say the wake word during playback; you do not have to tap first.
 
-Software echo cancellation (ESP-SR) is on the mic path. It is not an XMOS chip: barge-in works, wake word during loud music is not guaranteed. If it misses, tap the center pad — that still stops music and starts listening.
+Software echo cancellation (ESP-SR) is on the mic path. It is not an XMOS chip: barge-in works, wake word during loud music is not guaranteed. If it misses, tap the center pad: once to pause the music, again to start listening.
 
-Alarms and timers keep listening too, so you can say "stop".
+Alarms and timers keep listening too, so you can say "stop". Music plays on quietly while they ring.
 
 ### Music playback light
 

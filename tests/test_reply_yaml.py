@@ -13,14 +13,19 @@ def test_only_changes_made_by_a_voice_command_drop_the_reply():
     player = block("\nmedia_player:\n", "\n# --- Alerts")
     volume = player.split("    on_volume:\n", 1)[1].split("    on_announcement:\n", 1)[0]
     play = player.split("    on_play:\n", 1)[1].split("    on_pause:\n", 1)[0]
-    pause = player.split("    on_pause:\n", 1)[1].split("    on_idle:\n", 1)[0]
+    stopped = block("  - id: music_stopped\n", "\n  # Music goes on")
     assert "id(voice_command_open) && !id(showing_volume)" in volume
-    assert "id(voice_command_open) && !id(reply_started) && id(media_paused)" in play
-    assert "id(voice_command_open) && !id(reply_started) && !id(media_paused) &&" in pause
-    assert "!id(paused_for_alert);" in pause
-    assert pause.index("drop_reply") < pause.index("id(media_paused) = true;")
-    assert all(part.count("script.execute: drop_reply") == 1 for part in (volume, play, pause))
+    assert "id(voice_command_open) && !id(reply_started) && !id(media_active)" in play
+    assert "id(voice_command_open) && !id(reply_started) && id(media_active)" in stopped
+    assert play.index("drop_reply") < play.index("id(media_active) = true;")
+    assert stopped.index("drop_reply") < stopped.index("id(media_active) = false;")
     assert YAML.count("script.execute: drop_reply") == 3
+
+
+def test_pausing_sendspin_music_counts_as_stopping():
+    player = block("\nmedia_player:\n", "\n# --- Alerts")
+    pause, idle = player.split("    on_pause:\n", 1)[1].split("    on_idle:\n", 1)
+    assert "script.execute: music_stopped" in pause and "script.execute: music_stopped" in idle
 
 
 def test_the_command_window_opens_and_closes():

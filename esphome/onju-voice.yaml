@@ -23,12 +23,29 @@ esphome:
   min_version: 2026.12.0  # required by esphome-audio-stack v2026.12.x
   project:
     name: benklop.onju_voice_satellite
-    version: "2.6.0"
+    version: "2.7.0"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
   on_boot:
     then:
+      # One speaker: ask Sendspin for mono only. The mixer would play just the
+      # left half of a stereo stream. In a pair the server sends the right side
+      # to the right speaker. Must run before the sendspin component starts,
+      # which on_boot does; ESPHome has no setting for this.
+      - lambda: |-
+          ::sendspin::PlayerRoleConfig config{};
+          for (auto codec : {::sendspin::SendspinCodecFormat::FLAC, ::sendspin::SendspinCodecFormat::PCM}) {
+            ::sendspin::AudioSupportedFormatObject format{};
+            format.codec = codec;
+            format.channels = 1;
+            format.sample_rate = 48000;
+            format.bit_depth = 16;
+            config.audio_formats.push_back(format);
+          }
+          config.audio_buffer_capacity = 1000000;
+          config.psram_stack = true;
+          id(sendspin_hub).set_player_config(config);
       - light.turn_on:
           id: top_led
           effect: slow_pulse
@@ -245,7 +262,6 @@ speaker:
   - platform: mixer
     id: onju_mixer
     output_speaker: i2s_speaker
-    queue_mode: true
     source_speakers:
       - id: announcement_mix
       - id: media_mix
@@ -276,11 +292,32 @@ speaker:
     bits_per_sample: 16
     num_channels: 1
 
+# --- Music and replies ---
+# Sendspin is Music Assistant's synchronised playback: speakers can be grouped
+# or joined as a stereo pair. The http sources play replies and plain URLs.
+
+sendspin:
+  id: sendspin_hub
+  task_stack_in_psram: true
+
+media_source:
+  - platform: audio_http
+    id: http_announcement_source
+    buffer_size: 250000
+    task_stack_in_psram: true
+  - platform: audio_http
+    id: http_media_source
+    buffer_size: 500000
+    task_stack_in_psram: true
+  - platform: sendspin
+    id: sendspin_media_source
+    task_stack_in_psram: true
+    codecs: [FLAC, PCM]
+
 media_player:
-  - platform: speaker
+  - platform: speaker_source
     name: None
     id: onju_media_player
-    task_stack_in_psram: true
     volume_increment: 0.05
     volume_min: 0.0
     volume_max: 1.0
@@ -289,11 +326,16 @@ media_player:
       format: FLAC
       sample_rate: 48000
       num_channels: 1
+      sources:
+        - http_announcement_source
     media_pipeline:
       speaker: media_speaker
       format: FLAC
       sample_rate: 48000
       num_channels: 1
+      sources:
+        - http_media_source
+        - sendspin_media_source
     on_volume:
       # Not while the volume pads are in use.
       - if:
@@ -305,46 +347,34 @@ media_player:
       - lambda: |-
           id(reply_started) = true;
           id(va_active) = false;
+      - script.execute: set_music_level
       - script.execute: reset_led
+    # These also run for every volume change and after every reply; only a
+    # change of media_active is music that starts or stops.
     on_play:
-      # Only from paused: the next song of a playlist lands here too.
       - if:
           condition:
-            lambda: return id(voice_command_open) && !id(reply_started) && id(media_paused);
+            lambda: return id(voice_command_open) && !id(reply_started) && !id(media_active);
           then:
             - script.execute: drop_reply
-      - lambda: id(media_paused) = false;
-      # Music that starts, or comes back after a reply, while something rings.
-      - if:
-          condition:
-            lambda: return id(alarm_active) || id(timer_alarm_active);
-          then:
-            - script.execute: pause_for_alert
+      - lambda: id(media_active) = true;
+      - script.execute: set_music_level
       - script.execute: reset_led
     on_pause:
-      # Also runs for every volume change while paused.
-      - if:
-          condition:
-            lambda: |-
-              return id(voice_command_open) && !id(reply_started) && !id(media_paused) &&
-                     !id(paused_for_alert);
-          then:
-            - script.execute: drop_reply
-      - lambda: id(media_paused) = true;
+      - script.execute: music_stopped
       # Pause is not idle — without this, MWW stays stopped after "pause the music".
       - script.execute: start_wake_word
       - script.execute: reset_led
     on_idle:
-      - lambda: |-
-          id(va_active) = false;
-          id(media_paused) = false;
-          id(paused_for_alert) = false;
+      - lambda: id(va_active) = false;
+      # Pausing Sendspin music ends its stream, so it lands here.
+      - script.execute: music_stopped
       - script.execute: start_wake_word
       - script.execute: reset_led
 
 # --- Alerts (RTTTL) ---
 # Routes through alert_speaker in the mixer.
-# The mixer (queue_mode) lets music and replies go first; see pause_for_alert.
+# Music plays on quietly underneath; see set_music_level.
 
 rtttl:
   id: buzzer
@@ -700,7 +730,7 @@ binary_sensor:
                             - lambda: |-
                                 id(onju_media_player)
                                   ->make_call()
-                                  .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_STOP)
+                                  .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_PAUSE)
                                   .perform();
                           else:
                             - if:
@@ -1012,13 +1042,8 @@ globals:
     restore_value: false
     initial_value: "false"
 
-  - id: media_paused
-    type: bool
-    restore_value: false
-    initial_value: "false"
-
-  # See pause_for_alert.
-  - id: paused_for_alert
+  # Music is playing, also while a reply plays over it.
+  - id: media_active
     type: bool
     restore_value: false
     initial_value: "false"
@@ -1104,11 +1129,10 @@ interval:
 # --- Scripts ---
 
 script:
-  # A voice command that pauses, resumes or changes the volume of this speaker
-  # can be heard working, so the reply to it (words or a chime) is not played.
-  # The voice assistant follows its reply through the announcing state; stopping
-  # any earlier would leave it waiting. Starting or ending playback does not
-  # count: that also happens between songs, during any other command.
+  # A voice command that starts, stops or changes the volume of music on this
+  # speaker can be heard working, so the reply to it (words or a chime) is not
+  # played. The voice assistant follows its reply through the announcing state;
+  # stopping any earlier would leave it waiting.
   - id: drop_reply
     mode: single
     then:
@@ -1335,35 +1359,34 @@ script:
             lambda: return id(alarm_active) || id(timer_alarm_active);
           then:
             - micro_wake_word.enable_model: stop_word
-            - script.execute: pause_for_alert
           else:
-            - script.execute: resume_after_alert
             - micro_wake_word.disable_model: stop_word
             - lambda: |-
                 if (TaskHandle_t task = xTaskGetHandle("mww"))
                   vTaskPrioritySet(task, 3);
+      - script.execute: set_music_level
 
-  # The mixer plays one source at a time, music before tones, so an alarm would
-  # stay silent for as long as music plays.
-  - id: pause_for_alert
+  - id: music_stopped
     then:
       - if:
           condition:
-            lambda: return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_PLAYING;
+            lambda: return id(voice_command_open) && !id(reply_started) && id(media_active);
           then:
-            - lambda: id(paused_for_alert) = true;
-            - media_player.pause: onju_media_player
+            - script.execute: drop_reply
+      - lambda: id(media_active) = false;
+      - script.execute: set_music_level
 
-  - id: resume_after_alert
+  # Music goes on quietly under alarms and replies. Pausing it would stop every
+  # speaker that plays along.
+  - id: set_music_level
     then:
-      - if:
-          condition:
-            lambda: return id(paused_for_alert);
-          then:
-            - lambda: |-
-                id(paused_for_alert) = false;
-                id(media_paused) = false;  // not a resume by voice command
-            - media_player.play: onju_media_player
+      - mixer_speaker.apply_ducking:
+          id: media_mix
+          decibel_reduction: !lambda |-
+            if (id(alarm_active) || id(timer_alarm_active))
+              return 35;
+            return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING ? 20 : 0;
+          duration: 200ms
 
   # The main loop and a resampler task produce the tone at priority 1. Wake word
   # inference (3) starves them and the tone breaks up, so it gets equal priority

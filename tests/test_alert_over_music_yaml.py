@@ -1,4 +1,4 @@
-"""Music is paused while an alarm or timer rings; the mixer would hide the tone behind it."""
+"""Music goes on quietly under alarms, timers and replies."""
 
 from pathlib import Path
 
@@ -9,28 +9,28 @@ def script(name):
     return YAML[YAML.index(f"  - id: {name}\n    then:") :].split("\n  - id: ", 1)[0]
 
 
-def test_every_ringing_change_pauses_or_resumes_music():
-    ringing, quiet = script("update_stop_word").split("          else:\n", 1)
-    assert "script.execute: pause_for_alert" in ringing
-    assert "script.execute: resume_after_alert" in quiet
+def test_tones_are_mixed_with_music_not_queued_behind_it():
+    mixer = YAML[YAML.index("  - platform: mixer\n") :].split("\n  - platform:", 1)[0]
+    assert "queue_mode" not in mixer
 
 
-def test_only_music_paused_for_the_alert_is_resumed():
-    pause, resume = script("pause_for_alert"), script("resume_after_alert")
-    assert "MEDIA_PLAYER_STATE_PLAYING" in pause
-    assert pause.index("id(paused_for_alert) = true;") < pause.index("media_player.pause")
-    assert "return id(paused_for_alert);" in resume
-    assert resume.index("id(media_paused) = false;") < resume.index("media_player.play")
-    assert resume.index("id(paused_for_alert) = false;") < resume.index("media_player.play")
+def test_every_change_sets_the_music_level():
+    player = YAML[YAML.index("\nmedia_player:\n") :].split("\n# --- Alerts", 1)[0]
+    for trigger in ("on_announcement", "on_play"):
+        part = player.split(f"    {trigger}:\n", 1)[1].split("\n    on_", 1)[0]
+        assert "script.execute: set_music_level" in part
+    assert "script.execute: set_music_level" in script("music_stopped")
+    # Outside both branches: when ringing starts and when it ends.
+    assert "\n      - script.execute: set_music_level" in script("update_stop_word")
 
 
-def test_music_that_starts_while_ringing_is_paused_too():
-    play = YAML.split("    on_play:\n", 1)[1].split("    on_pause:\n", 1)[0]
-    assert "id(alarm_active) || id(timer_alarm_active)" in play
-    assert "script.execute: pause_for_alert" in play
+def test_ringing_wins_over_a_reply():
+    level = script("set_music_level")
+    assert level.index("id(alarm_active) || id(timer_alarm_active)") < level.index("ANNOUNCING")
 
 
-def test_ringing_never_stops_the_music_for_good():
-    for name in ("alarm_ring", "timer_alarm"):
-        ring = YAML[YAML.index(f"  - id: {name}\n") :].split("\n  - id: ", 1)[0]
-        assert "MEDIA_PLAYER_COMMAND_STOP" not in ring and "media_player.stop" not in ring
+def test_nothing_makes_the_speaker_leave_its_group():
+    assert "MEDIA_PLAYER_COMMAND_STOP" not in YAML
+    # drop_reply stops the reply only.
+    assert YAML.count("media_player.stop") == 1
+    assert "announcement: true" in YAML.split("media_player.stop", 1)[1][:120]
