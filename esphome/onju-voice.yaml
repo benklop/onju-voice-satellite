@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.8.0  # esphome-audio-stack v2026.9.x targets ESPHome 2026.8
   project:
     name: benklop.onju_voice_satellite
-    version: "2.3.2"
+    version: "2.3.3"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -207,7 +207,7 @@ esp_audio_stack:
   # Plain v2026.9.2 frees/re-allocates the ~34 KB DMA pair each turn, which
   # fragments internal RAM on this board (MWW start loops on ESP_ERR_NO_MEM,
   # later bad_alloc abort in VoiceAssistant::get_configuration). Expect
-  # "Stopping audio stack (keeping I2S allocated)" in the log on each handoff.
+  # "I2S disabled, DMA kept allocated" in the log on each handoff.
   idle_dma_alloc: true
   # Stopgaps from the v2026.9.2 test — kept for now; revisit once
   # idle_dma_alloc proves out (they cost PSRAM bandwidth, save ~12 KB internal).
@@ -952,8 +952,9 @@ interval:
           // A turn also runs without a mic while thinking or replying; that
           // only counts once it has lasted longer than any real one.
           const bool healthy = va_running
-                                   ? capturing || id(onju_media_player).state ==
-                                                      media_player::MEDIA_PLAYER_STATE_ANNOUNCING
+                                   ? capturing || (id(i2s_shared).is_running() &&
+                                                   id(onju_media_player).state ==
+                                                       media_player::MEDIA_PLAYER_STATE_ANNOUNCING)
                                    : id(mww).is_running() && capturing;
           if (!wanted || healthy) {
             deaf_checks = 0;
