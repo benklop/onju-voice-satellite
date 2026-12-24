@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.12.0  # required by esphome-audio-stack v2026.12.x
   project:
     name: benklop.onju_voice_satellite
-    version: "2.5.2"
+    version: "2.5.2-eq"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -112,6 +112,16 @@ captive_portal:
 
 api:
   services:
+    - service: start_capture
+      variables:
+        address: string
+        port: int
+      then:
+        - lambda: |-
+            id(audio_capture).set_address(address);
+            id(audio_capture).set_port(port);
+        - esp_audio_capture.start: audio_capture
+
     - service: set_alarm
       variables:
         hour: int
@@ -172,8 +182,18 @@ external_components:
   # keeps the start of a sound intact. Once that is accepted upstream, use
   # github://n-IA-hane/esphome-audio-stack@<release>.
   - source: github://benklop/esphome-audio-stack@port/v2026.12.2
-    components: [esp_audio_stack, esp_afe]
+    components: [esp_audio_stack, esp_afe, esp_audio_capture]
     refresh: always
+
+# Test build only: streams raw microphone sound to a computer on request.
+esp_audio_capture:
+  id: audio_capture
+  esp_audio_stack_id: i2s_shared
+  microphone_id: onju_mic
+  address: 127.0.0.1  # set by the start_capture action
+  duration: 16s
+  buffer_size: 262144
+  points: [raw_mic]
 
 esp_afe:
   id: afe_processor
