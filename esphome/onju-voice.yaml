@@ -16,6 +16,9 @@ substitutions:
   name: onju-voice
   friendly_name: Onju Voice
 
+packages:
+  diag: !include echo-diagnostics.yaml
+
 esphome:
   name: ${name}
   name_add_mac_suffix: true
