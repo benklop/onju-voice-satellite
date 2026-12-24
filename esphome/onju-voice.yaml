@@ -20,10 +20,10 @@ esphome:
   name: ${name}
   name_add_mac_suffix: true
   friendly_name: ${friendly_name}
-  min_version: 2026.8.0  # esphome-audio-stack v2026.9.x targets ESPHome 2026.8
+  min_version: 2026.12.0  # required by esphome-audio-stack v2026.12.x
   project:
     name: benklop.onju_voice_satellite
-    version: "2.4.5"
+    version: "2.5.0"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -64,9 +64,7 @@ esp32:
   flash_size: 8MB  # dual-mic AFE ~2.6 MB; 4 MB app partitions overflow
   framework:
     type: esp-idf
-    # ESPHome 2026.12 defaults to IDF 6.1, where esp-dl (pulled in by esp-sr)
-    # does not compile. Stay on the version the audio stack was tested with.
-    version: 5.5.5
+    version: 6.1.1
     advanced:
       # Tones, resampling and wake word share the CPU with the AFE.
       compiler_optimization: PERF
@@ -170,10 +168,10 @@ time:
 # music is not 100%. Overlay rx_mic_slots: [right, left] if BSS is inverted.
 
 external_components:
-  # Upstream v2026.9.2 + idle_dma_alloc opt-out + retry after a failed I2S
-  # start (upstream latches an error until reboot). Once both are accepted
-  # upstream, revert to github://n-IA-hane/esphome-audio-stack@<release>.
-  - source: github://benklop/esphome-audio-stack@feat/i2s-error-recovery
+  # Upstream v2026.12.2 + collecting two frames before playback starts, which
+  # keeps the start of a sound intact. Once that is accepted upstream, use
+  # github://n-IA-hane/esphome-audio-stack@<release>.
+  - source: github://benklop/esphome-audio-stack@port/v2026.12.2
     components: [esp_audio_stack, esp_afe]
     refresh: always
 
@@ -202,18 +200,13 @@ esp_audio_stack:
   output_sample_rate: 16000
   bits_per_sample: 32
   slot_bit_width: 32
+  # Without it SPH0645 samples can arrive one bit late, varying per start.
+  rx_data_delay: pos_edge
   correct_dc_offset: true  # SPH0645 DC bias
   rx_slot_mode: stereo
   rx_mic_slots: [left, right]
   buffers_in_psram: true
-  # TEST: keep the I2S DMA allocated across the VA -> MWW mic restart.
-  # Plain v2026.9.2 frees/re-allocates the ~34 KB DMA pair each turn, which
-  # fragments internal RAM on this board (MWW start loops on ESP_ERR_NO_MEM,
-  # later bad_alloc abort in VoiceAssistant::get_configuration). Expect
-  # "I2S disabled, DMA kept allocated" in the log on each handoff.
-  idle_dma_alloc: true
-  # Stopgaps from the v2026.9.2 test — kept for now; revisit once
-  # idle_dma_alloc proves out (they cost PSRAM bandwidth, save ~12 KB internal).
+  # Save ~12 KB of internal RAM at the cost of PSRAM bandwidth.
   audio_task_stack_in_psram: true  # ~8 KB internal recovered
   aec_ref_ring_in_psram: true  # ~4 KB internal recovered (120 ms @ 16 kHz)
   processor_id: afe_processor
