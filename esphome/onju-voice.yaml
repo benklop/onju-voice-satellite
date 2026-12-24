@@ -20,10 +20,10 @@ esphome:
   name: ${name}
   name_add_mac_suffix: true
   friendly_name: ${friendly_name}
-  min_version: 2026.5.0
+  min_version: 2026.12.0  # required by esphome-audio-stack v2026.12.x
   project:
     name: benklop.onju_voice_satellite
-    version: "2.2.0"
+    version: "2.6.0"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -64,6 +64,10 @@ esp32:
   flash_size: 8MB  # dual-mic AFE ~2.6 MB; 4 MB app partitions overflow
   framework:
     type: esp-idf
+    version: 6.1.1
+    advanced:
+      # Tones, resampling and wake word share the CPU with the AFE.
+      compiler_optimization: PERF
     sdkconfig_options:
       CONFIG_ESP32S3_DEFAULT_CPU_FREQ_240: "y"
       # Dual-mic AFE + kept I2S DMA leaves too little internal RAM for TLS.
@@ -164,8 +168,10 @@ time:
 # music is not 100%. Overlay rx_mic_slots: [right, left] if BSS is inverted.
 
 external_components:
-  # v2026.7.0 + STD dual-mic + idle I2S keep-alive. Not n-IA-hane/dev.
-  - source: github://benklop/esphome-audio-stack@feat/std-i2s-stereo-dual-mic
+  # Upstream v2026.12.2 + collecting two frames before playback starts, which
+  # keeps the start of a sound intact, and speaker_eq. Once both are upstream, use
+  # github://n-IA-hane/esphome-audio-stack@<release>.
+  - source: github://benklop/esphome-audio-stack@port/v2026.12.2
     components: [esp_audio_stack, esp_afe]
     refresh: always
 
@@ -194,15 +200,33 @@ esp_audio_stack:
   output_sample_rate: 16000
   bits_per_sample: 32
   slot_bit_width: 32
+  # Without it SPH0645 samples can arrive one bit late, varying per start.
+  rx_data_delay: pos_edge
   correct_dc_offset: true  # SPH0645 DC bias
   rx_slot_mode: stereo
   rx_mic_slots: [left, right]
   buffers_in_psram: true
-  # VA drops the mic between STT and MWW; recreating 768-frame DMA then OOMs.
-  idle_teardown: false
+  # Save ~12 KB of internal RAM at the cost of PSRAM bandwidth.
+  audio_task_stack_in_psram: true  # ~8 KB internal recovered
   processor_id: afe_processor
-  aec_reference: ring_buffer
-  aec_reference_buffer_ms: 120
+  # The ring_buffer mode falls behind by whole frames when the microphone
+  # restarts (after every reply), and then cancels nothing.
+  aec_reference: previous_frame
+  # Measured with sweeps between two units: the shell is boomy around 800 Hz,
+  # weak below 200 Hz and dull at 6-10 kHz. Boosts stay under 5 dB on purpose.
+  speaker_eq:
+    - type: high_pass  # the driver cannot reproduce anything below this
+      frequency: 90Hz
+    - type: low_shelf
+      frequency: 240Hz
+      gain: 5dB
+    - type: peak
+      frequency: 760Hz
+      gain: -3.3dB
+    - type: peak
+      frequency: 7500Hz
+      q: 1.0
+      gain: 4.5dB
 
 microphone:
   - platform: esp_audio_stack
@@ -226,6 +250,7 @@ speaker:
       - id: announcement_mix
       - id: media_mix
       - id: alert_mix
+        buffer_duration: 500ms
 
   # Mixer and DAC are 48 kHz. Media/announcement pipelines request 48 kHz;
   # resamplers catch 16 kHz sources (RTTTL / VA audio).
@@ -244,6 +269,9 @@ speaker:
   - platform: resampler
     id: alert_speaker
     output_speaker: alert_mix
+    # RTTTL renders in the main loop and this resampler runs below the wake
+    # word task; 100 ms ran dry while both were busy. Buffers are in PSRAM.
+    buffer_duration: 500ms
     sample_rate: 48000
     bits_per_sample: 16
     num_channels: 1
@@ -266,28 +294,66 @@ media_player:
       format: FLAC
       sample_rate: 48000
       num_channels: 1
+    on_volume:
+      # Not while the volume pads are in use.
+      - if:
+          condition:
+            lambda: return id(voice_command_open) && !id(showing_volume);
+          then:
+            - script.execute: drop_reply
     on_announcement:
-      - lambda: id(va_active) = false;
+      - lambda: |-
+          id(reply_started) = true;
+          id(va_active) = false;
       - script.execute: reset_led
     on_play:
+      # Only from paused: the next song of a playlist lands here too.
+      - if:
+          condition:
+            lambda: return id(voice_command_open) && !id(reply_started) && id(media_paused);
+          then:
+            - script.execute: drop_reply
+      - lambda: id(media_paused) = false;
+      # Music that starts, or comes back after a reply, while something rings.
+      - if:
+          condition:
+            lambda: return id(alarm_active) || id(timer_alarm_active);
+          then:
+            - script.execute: pause_for_alert
       - script.execute: reset_led
     on_pause:
+      # Also runs for every volume change while paused.
+      - if:
+          condition:
+            lambda: |-
+              return id(voice_command_open) && !id(reply_started) && !id(media_paused) &&
+                     !id(paused_for_alert);
+          then:
+            - script.execute: drop_reply
+      - lambda: id(media_paused) = true;
       # Pause is not idle — without this, MWW stays stopped after "pause the music".
       - script.execute: start_wake_word
       - script.execute: reset_led
     on_idle:
-      - lambda: id(va_active) = false;
+      - lambda: |-
+          id(va_active) = false;
+          id(media_paused) = false;
+          id(paused_for_alert) = false;
       - script.execute: start_wake_word
       - script.execute: reset_led
 
 # --- Alerts (RTTTL) ---
 # Routes through alert_speaker in the mixer.
-# Timer alarm queues behind active audio via mixer queue_mode.
+# The mixer (queue_mode) lets music and replies go first; see pause_for_alert.
 
 rtttl:
   id: buzzer
   speaker: alert_speaker
   gain: 0.8
+  # Playing a tone sets the output volume, which music and replies share, to the
+  # gain above. Give it back.
+  on_finished_playback:
+    - lambda: id(i2s_speaker).set_volume(id(onju_media_player).volume);
 
 # --- Wake word (on-device) ---
 
@@ -296,9 +362,32 @@ micro_wake_word:
   models:
     - model: okay_nabu
     - model: hey_jarvis
+    # Only enabled while an alarm or timer rings (update_stop_word).
+    - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
+      id: stop_word
+      internal: true
   on_wake_word_detected:
-    - voice_assistant.start:
-        wake_word: !lambda return wake_word;
+    - if:
+        condition:
+          lambda: return id(alarm_active) || id(timer_alarm_active);
+        then:
+          # Any wake word, or "stop", silences what is ringing.
+          - if:
+              condition:
+                lambda: return id(alarm_active);
+              then:
+                - script.execute: alarm_clock_dismiss
+          - if:
+              condition:
+                lambda: return id(timer_alarm_active);
+              then:
+                - script.execute: dismiss_alarm
+          # Detection stops the engine while the mic is still capturing, so
+          # start_wake_word would skip the start.
+          - script.execute: restart_wake_word
+        else:
+          - voice_assistant.start:
+              wake_word: !lambda return wake_word;
 
 # --- Voice Assistant ---
 
@@ -314,7 +403,15 @@ voice_assistant:
   on_client_connected:
     - script.execute: start_wake_word
   on_client_disconnected:
-    - script.execute: stop_wake_word
+    # on_end does not run for a command that is cut off here.
+    - lambda: id(voice_command_open) = false;
+    - script.stop: drop_reply
+    # Silencing an alarm or timer by voice works without Home Assistant.
+    - if:
+        condition:
+          lambda: return !id(alarm_active) && !id(timer_alarm_active);
+        then:
+          - script.execute: stop_wake_word
 
   on_listening:
     - lambda: id(va_active) = true;
@@ -326,6 +423,13 @@ voice_assistant:
         green: 100%
         brightness: 100%
         effect: listening
+
+  on_stt_end:
+    - script.stop: close_voice_command
+    - script.stop: drop_reply
+    - lambda: |-
+        id(voice_command_open) = true;
+        id(reply_started) = false;
 
   on_stt_vad_end:
     - script.stop: push_to_talk_timeout
@@ -342,13 +446,17 @@ voice_assistant:
     # in PAUSED (or still ANNOUNCING until the chime finishes), so MWW never
     # came back. Wait until VA drops the mic; start_wake_word no-ops if a
     # continue-conversation turn is still capturing.
+    - script.execute: close_voice_command
     - wait_until:
         not:
           voice_assistant.is_running
     - script.execute: start_wake_word
 
   on_error:
-    - lambda: id(va_active) = false;
+    - lambda: |-
+        id(va_active) = false;
+        id(voice_command_open) = false;
+    - script.stop: drop_reply
     - script.execute: reset_led
     - script.execute: start_wake_word
 
@@ -662,6 +770,17 @@ switch:
       - script.execute: reset_led
 
   - platform: template
+    name: Speaker EQ
+    id: speaker_eq_switch
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - lambda: id(i2s_shared).set_speaker_eq_enabled(true);
+    on_turn_off:
+      - lambda: id(i2s_shared).set_speaker_eq_enabled(false);
+
+  - platform: template
     name: Timer LED Countdown
     id: timer_led
     entity_category: config
@@ -697,6 +816,7 @@ switch:
       - lambda: |-
           id(alarm_active) = false;
           id(alarm_snoozed) = false;
+      - script.execute: update_stop_word
       - script.execute: start_wake_word
       - lambda: |-
           id(alarm_status).publish_state("idle");
@@ -881,6 +1001,28 @@ globals:
     restore_value: false
     initial_value: "false"
 
+  # See drop_reply.
+  - id: voice_command_open
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+  - id: reply_started
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+  - id: media_paused
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+  # See pause_for_alert.
+  - id: paused_for_alert
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
   - id: timer_alarm_active
     type: bool
     restore_value: false
@@ -916,9 +1058,81 @@ globals:
     restore_value: false
     initial_value: "0"
 
+# --- Wake word watchdog ---
+# The mic driver retries a failed start by itself. This covers the rest: MWW
+# stopped by an error, or an audio stack that died behind a "running" mic.
+
+interval:
+  - interval: 5s
+    then:
+      - lambda: |-
+          static uint8_t deaf_checks = 0;
+          const bool capturing = id(onju_mic).is_running() && id(i2s_shared).is_running();
+          static bool was_va_running = false;
+          const bool va_running = id(va).is_running();
+          if (va_running != was_va_running) {
+            was_va_running = va_running;
+            deaf_checks = 0;
+          }
+          const bool ringing = id(alarm_active) || id(timer_alarm_active);
+          const bool wanted = !id(mute_switch).state && id(use_wake_word).state &&
+                              (ringing || api::global_api_server->is_connected());
+          // A turn also runs without a mic while thinking or replying; that
+          // only counts once it has lasted longer than any real one.
+          const bool healthy = va_running
+                                   ? capturing || (id(i2s_shared).is_running() &&
+                                                   id(onju_media_player).state ==
+                                                       media_player::MEDIA_PLAYER_STATE_ANNOUNCING)
+                                   : id(mww).is_running() && capturing;
+          if (!wanted || healthy) {
+            deaf_checks = 0;
+            return;
+          }
+          deaf_checks++;
+          // A reboot forgets a ringing or snoozed alarm, so only restart then.
+          if (deaf_checks >= 36 && (ringing || id(alarm_snoozed))) {
+            deaf_checks = 33;
+          }
+          if (deaf_checks >= 36) {  // 3 minutes
+            ESP_LOGE("watchdog", "Still no live microphone; rebooting");
+            App.safe_reboot();
+          } else if (!va_running && deaf_checks % 3 == 0) {
+            ESP_LOGW("watchdog", "Wake word has no live microphone; restarting it");
+            id(restart_wake_word).execute();
+          }
+
 # --- Scripts ---
 
 script:
+  # A voice command that pauses, resumes or changes the volume of this speaker
+  # can be heard working, so the reply to it (words or a chime) is not played.
+  # The voice assistant follows its reply through the announcing state; stopping
+  # any earlier would leave it waiting. Starting or ending playback does not
+  # count: that also happens between songs, during any other command.
+  - id: drop_reply
+    mode: single
+    then:
+      - wait_until:
+          condition:
+            lambda: return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING;
+          timeout: 10s
+      - if:
+          condition:
+            lambda: return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING;
+          then:
+            - media_player.stop:
+                id: onju_media_player
+                announcement: true
+
+  # Home Assistant may change the volume just after the pipeline has ended.
+  - id: close_voice_command
+    mode: restart
+    then:
+      - delay: 1500ms
+      - lambda: id(voice_command_open) = false;
+      # No reply came. Leave later announcements alone.
+      - script.stop: drop_reply
+
   # LED priority: volume > alarm clock > timer alarm > voice pipeline > music/announcing > timer countdown > wake word > off
   - id: reset_led
     then:
@@ -1025,7 +1239,8 @@ script:
     mode: single
     then:
       - lambda: id(timer_alarm_active) = true;
-      - script.execute: stop_wake_word
+      - script.execute: update_stop_word
+      - script.execute: start_wake_word
       - script.execute: reset_led
       - while:
           condition:
@@ -1055,10 +1270,12 @@ script:
                   } else {
                     return "ClasscAlm:d=16,o=6,b=200:c,c,c,c,p,p,c,c,c,c,p,p,c,c,c,c";
                   }
+            - script.execute: yield_to_tone
             - wait_until:
                 not:
                   rtttl.is_playing:
-            - delay: 500ms
+            # Quiet gap: the tone drowns out "stop" at the mics.
+            - delay: 2500ms
 
   - id: dismiss_alarm
     mode: single
@@ -1069,6 +1286,7 @@ script:
           if (id(active_timer_count) == 0) {
             id(timer_status).publish_state("idle");
           }
+      - script.execute: update_stop_word
       - script.execute: start_wake_word
       - script.execute: reset_led
 
@@ -1089,6 +1307,72 @@ script:
                 then:
                   - micro_wake_word.start
             - script.execute: reset_led
+
+  - id: restart_wake_word
+    then:
+      - micro_wake_word.stop
+      - wait_until:
+          condition:
+            not:
+              or:
+                - micro_wake_word.is_running
+                - microphone.is_capturing:
+          timeout: 3s
+      # Not start_wake_word: it skips the start while the mic is capturing.
+      - if:
+          condition:
+            and:
+              - binary_sensor.is_off: mute_switch
+              - switch.is_on: use_wake_word
+          then:
+            - micro_wake_word.start
+            - script.execute: reset_led
+
+  - id: update_stop_word
+    then:
+      - if:
+          condition:
+            lambda: return id(alarm_active) || id(timer_alarm_active);
+          then:
+            - micro_wake_word.enable_model: stop_word
+            - script.execute: pause_for_alert
+          else:
+            - script.execute: resume_after_alert
+            - micro_wake_word.disable_model: stop_word
+            - lambda: |-
+                if (TaskHandle_t task = xTaskGetHandle("mww"))
+                  vTaskPrioritySet(task, 3);
+
+  # The mixer plays one source at a time, music before tones, so an alarm would
+  # stay silent for as long as music plays.
+  - id: pause_for_alert
+    then:
+      - if:
+          condition:
+            lambda: return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_PLAYING;
+          then:
+            - lambda: id(paused_for_alert) = true;
+            - media_player.pause: onju_media_player
+
+  - id: resume_after_alert
+    then:
+      - if:
+          condition:
+            lambda: return id(paused_for_alert);
+          then:
+            - lambda: |-
+                id(paused_for_alert) = false;
+                id(media_paused) = false;  // not a resume by voice command
+            - media_player.play: onju_media_player
+
+  # The main loop and a resampler task produce the tone at priority 1. Wake word
+  # inference (3) starves them and the tone breaks up, so it gets equal priority
+  # while ringing. Runs on every tone because a restarted task is back at 3.
+  - id: yield_to_tone
+    then:
+      - lambda: |-
+          if (TaskHandle_t task = xTaskGetHandle("mww"))
+            vTaskPrioritySet(task, 1);
 
   - id: stop_wake_word
     then:
@@ -1163,12 +1447,8 @@ script:
             lambda: return id(timer_alarm_active);
           then:
             - script.execute: dismiss_alarm
-      - lambda: |-
-          id(onju_media_player)
-            ->make_call()
-            .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_STOP)
-            .perform();
-      - script.execute: stop_wake_word
+      - script.execute: update_stop_word
+      - script.execute: start_wake_word
       - lambda: |-
           id(alarm_status).publish_state("ringing");
       - script.execute: reset_led
@@ -1200,10 +1480,12 @@ script:
                   } else {
                     return "ClasscAlm:d=16,o=6,b=200:c,c,c,c,p,p,c,c,c,c,p,p,c,c,c,c";
                   }
+            - script.execute: yield_to_tone
             - wait_until:
                 not:
                   rtttl.is_playing:
-            - delay: 500ms
+            # Quiet gap: the tone drowns out "stop" at the mics.
+            - delay: 2500ms
 
   - id: alarm_snooze
     mode: single
@@ -1222,6 +1504,7 @@ script:
           snprintf(buf, sizeof(buf), "snoozed:%02d:%02d",
                    id(alarm_snooze_target_hour), id(alarm_snooze_target_min));
           id(alarm_status).publish_state(buf);
+      - script.execute: update_stop_word
       - light.turn_on:
           id: top_led
           red: 0%
@@ -1242,6 +1525,7 @@ script:
       - lambda: |-
           id(alarm_active) = false;
           id(alarm_snoozed) = false;
+      - script.execute: update_stop_word
       - if:
           condition:
             switch.is_on: alarm_enabled

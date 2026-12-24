@@ -18,7 +18,7 @@ Guides for alarms, wake words, music, and touch controls: **[User Manual](MANUAL
 
 - Onju Voice PCB installed in a Google Nest Mini (2nd gen)
 - Home Assistant 2024.7.0 or newer, with a voice assistant pipeline (STT + TTS)
-- ESPHome **2026.5.0** or newer
+- ESPHome **2026.12.0** or newer
 - First flash over USB (BOOT button held). Later updates are OTA.
 
 If you are upgrading from tetele's Arduino-based config, OTA will likely fail because the framework is now ESP-IDF. USB flash once, OTA after that.
