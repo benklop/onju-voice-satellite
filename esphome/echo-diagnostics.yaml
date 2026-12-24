@@ -1,0 +1,52 @@
+# Optional add-on for tuning echo cancellation. Load it next to
+# onju-voice.yaml, watch the device log, and remove it afterwards.
+#
+# Logs every ~2 s while the microphone runs: audio timing and underruns
+# ("Perf"), dropped frames ("AFE"), and mic / reference / output levels
+# ("Echo"). The button plays a 100 ms chirp through the alarm speaker path and
+# logs how far the echo lags the canceller's reference (16 samples = 1 ms).
+# The wake word must be on, so that the microphone is running.
+
+esp_audio_stack:
+  telemetry: true
+  telemetry_log_interval_frames: 64
+
+globals:
+  - id: echo_ping_saved_volume
+    type: float
+
+button:
+  - platform: template
+    name: Measure Echo Delay
+    entity_category: diagnostic
+    on_press:
+      - script.execute: echo_ping
+
+script:
+  - id: echo_ping
+    mode: single
+    then:
+      # Same level as the alarm. All sources share one output volume.
+      - lambda: |-
+          id(echo_ping_saved_volume) = id(i2s_speaker).get_volume();
+          id(alert_speaker).set_audio_stream_info(audio::AudioStreamInfo(16, 1, 16000));
+          id(alert_speaker).set_volume(0.8f);
+      # A speaker that is still starting accepts nothing, so offer it again.
+      - wait_until:
+          condition:
+            lambda: |-
+              // 150 ms silence, 100 ms chirp from 500 Hz to 4 kHz, 150 ms silence.
+              std::vector<int16_t> data(6400, 0);
+              for (int i = 0; i < 1600; i++) {
+                const float t = i / 16000.0f;
+                data[2400 + i] = 16000.0f * sinf(2.0f * float(M_PI) * (500.0f * t + 17500.0f * t * t));
+              }
+              return id(alert_speaker).play(reinterpret_cast<const uint8_t *>(data.data()),
+                                            data.size() * sizeof(int16_t)) > 0;
+          timeout: 2s
+      - speaker.finish: alert_speaker
+      - wait_until:
+          condition:
+            lambda: return id(alert_speaker).is_stopped();
+          timeout: 3s
+      - lambda: id(i2s_speaker).set_volume(id(echo_ping_saved_volume));
