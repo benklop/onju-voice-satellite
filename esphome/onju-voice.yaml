@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.8.0  # esphome-audio-stack v2026.9.x targets ESPHome 2026.8
   project:
     name: benklop.onju_voice_satellite
-    version: "2.4.0"
+    version: "2.4.1"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -1144,7 +1144,8 @@ script:
             - wait_until:
                 not:
                   rtttl.is_playing:
-            - delay: 500ms
+            # Quiet gap: the tone drowns out "stop" at the mics.
+            - delay: 2500ms
 
   - id: dismiss_alarm
     mode: single
@@ -1321,7 +1322,8 @@ script:
             - wait_until:
                 not:
                   rtttl.is_playing:
-            - delay: 500ms
+            # Quiet gap: the tone drowns out "stop" at the mics.
+            - delay: 2500ms
 
   - id: alarm_snooze
     mode: single
