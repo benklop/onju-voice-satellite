@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.12.0  # required by esphome-audio-stack v2026.12.x
   project:
     name: benklop.onju_voice_satellite
-    version: "2.5.1"
+    version: "2.5.2"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -279,23 +279,57 @@ media_player:
       format: FLAC
       sample_rate: 48000
       num_channels: 1
+    on_volume:
+      # Not while the volume pads are in use.
+      - if:
+          condition:
+            lambda: return id(voice_command_open) && !id(showing_volume);
+          then:
+            - script.execute: drop_reply
     on_announcement:
-      - lambda: id(va_active) = false;
+      - lambda: |-
+          id(reply_started) = true;
+          id(va_active) = false;
       - script.execute: reset_led
     on_play:
+      # Only from paused: the next song of a playlist lands here too.
+      - if:
+          condition:
+            lambda: return id(voice_command_open) && !id(reply_started) && id(media_paused);
+          then:
+            - script.execute: drop_reply
+      - lambda: id(media_paused) = false;
+      # Music that starts, or comes back after a reply, while something rings.
+      - if:
+          condition:
+            lambda: return id(alarm_active) || id(timer_alarm_active);
+          then:
+            - script.execute: pause_for_alert
       - script.execute: reset_led
     on_pause:
+      # Also runs for every volume change while paused.
+      - if:
+          condition:
+            lambda: |-
+              return id(voice_command_open) && !id(reply_started) && !id(media_paused) &&
+                     !id(paused_for_alert);
+          then:
+            - script.execute: drop_reply
+      - lambda: id(media_paused) = true;
       # Pause is not idle — without this, MWW stays stopped after "pause the music".
       - script.execute: start_wake_word
       - script.execute: reset_led
     on_idle:
-      - lambda: id(va_active) = false;
+      - lambda: |-
+          id(va_active) = false;
+          id(media_paused) = false;
+          id(paused_for_alert) = false;
       - script.execute: start_wake_word
       - script.execute: reset_led
 
 # --- Alerts (RTTTL) ---
 # Routes through alert_speaker in the mixer.
-# Timer alarm queues behind active audio via mixer queue_mode.
+# The mixer (queue_mode) lets music and replies go first; see pause_for_alert.
 
 rtttl:
   id: buzzer
@@ -354,6 +388,9 @@ voice_assistant:
   on_client_connected:
     - script.execute: start_wake_word
   on_client_disconnected:
+    # on_end does not run for a command that is cut off here.
+    - lambda: id(voice_command_open) = false;
+    - script.stop: drop_reply
     # Silencing an alarm or timer by voice works without Home Assistant.
     - if:
         condition:
@@ -372,6 +409,13 @@ voice_assistant:
         brightness: 100%
         effect: listening
 
+  on_stt_end:
+    - script.stop: close_voice_command
+    - script.stop: drop_reply
+    - lambda: |-
+        id(voice_command_open) = true;
+        id(reply_started) = false;
+
   on_stt_vad_end:
     - script.stop: push_to_talk_timeout
     - light.turn_on:
@@ -387,13 +431,17 @@ voice_assistant:
     # in PAUSED (or still ANNOUNCING until the chime finishes), so MWW never
     # came back. Wait until VA drops the mic; start_wake_word no-ops if a
     # continue-conversation turn is still capturing.
+    - script.execute: close_voice_command
     - wait_until:
         not:
           voice_assistant.is_running
     - script.execute: start_wake_word
 
   on_error:
-    - lambda: id(va_active) = false;
+    - lambda: |-
+        id(va_active) = false;
+        id(voice_command_open) = false;
+    - script.stop: drop_reply
     - script.execute: reset_led
     - script.execute: start_wake_word
 
@@ -927,6 +975,28 @@ globals:
     restore_value: false
     initial_value: "false"
 
+  # See drop_reply.
+  - id: voice_command_open
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+  - id: reply_started
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+  - id: media_paused
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+  # See pause_for_alert.
+  - id: paused_for_alert
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
   - id: timer_alarm_active
     type: bool
     restore_value: false
@@ -1008,6 +1078,35 @@ interval:
 # --- Scripts ---
 
 script:
+  # A voice command that pauses, resumes or changes the volume of this speaker
+  # can be heard working, so the reply to it (words or a chime) is not played.
+  # The voice assistant follows its reply through the announcing state; stopping
+  # any earlier would leave it waiting. Starting or ending playback does not
+  # count: that also happens between songs, during any other command.
+  - id: drop_reply
+    mode: single
+    then:
+      - wait_until:
+          condition:
+            lambda: return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING;
+          timeout: 10s
+      - if:
+          condition:
+            lambda: return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING;
+          then:
+            - media_player.stop:
+                id: onju_media_player
+                announcement: true
+
+  # Home Assistant may change the volume just after the pipeline has ended.
+  - id: close_voice_command
+    mode: restart
+    then:
+      - delay: 1500ms
+      - lambda: id(voice_command_open) = false;
+      # No reply came. Leave later announcements alone.
+      - script.stop: drop_reply
+
   # LED priority: volume > alarm clock > timer alarm > voice pipeline > music/announcing > timer countdown > wake word > off
   - id: reset_led
     then:
@@ -1210,11 +1309,35 @@ script:
             lambda: return id(alarm_active) || id(timer_alarm_active);
           then:
             - micro_wake_word.enable_model: stop_word
+            - script.execute: pause_for_alert
           else:
+            - script.execute: resume_after_alert
             - micro_wake_word.disable_model: stop_word
             - lambda: |-
                 if (TaskHandle_t task = xTaskGetHandle("mww"))
                   vTaskPrioritySet(task, 3);
+
+  # The mixer plays one source at a time, music before tones, so an alarm would
+  # stay silent for as long as music plays.
+  - id: pause_for_alert
+    then:
+      - if:
+          condition:
+            lambda: return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_PLAYING;
+          then:
+            - lambda: id(paused_for_alert) = true;
+            - media_player.pause: onju_media_player
+
+  - id: resume_after_alert
+    then:
+      - if:
+          condition:
+            lambda: return id(paused_for_alert);
+          then:
+            - lambda: |-
+                id(paused_for_alert) = false;
+                id(media_paused) = false;  // not a resume by voice command
+            - media_player.play: onju_media_player
 
   # The main loop and a resampler task produce the tone at priority 1. Wake word
   # inference (3) starves them and the tone breaks up, so it gets equal priority
@@ -1298,11 +1421,6 @@ script:
             lambda: return id(timer_alarm_active);
           then:
             - script.execute: dismiss_alarm
-      - lambda: |-
-          id(onju_media_player)
-            ->make_call()
-            .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_STOP)
-            .perform();
       - script.execute: update_stop_word
       - script.execute: start_wake_word
       - lambda: |-
