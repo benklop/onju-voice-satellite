@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.12.0  # required by esphome-audio-stack v2026.12.x
   project:
     name: benklop.onju_voice_satellite
-    version: "2.7.1"
+    version: "2.7.2"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -336,45 +336,22 @@ media_player:
       sources:
         - http_media_source
         - sendspin_media_source
-    on_volume:
-      # Not while the volume pads are in use.
-      - if:
-          condition:
-            lambda: return id(voice_command_open) && !id(showing_volume);
-          then:
-            - script.execute: request_drop
     on_announcement:
-      # A late reply that is about to be dropped may arrive during the next command.
-      - if:
-          condition:
-            not:
-              script.is_running: drop_reply
-          then:
-            - lambda: |-
-                id(reply_started) = true;
-                id(va_active) = false;
+      - lambda: id(va_active) = false;
       - script.execute: set_music_level
       - script.execute: reset_led
-    # These also run for every volume change and after every reply; only a
-    # change of media_active is music that starts or stops.
     on_play:
-      - if:
-          condition:
-            lambda: return id(voice_command_open) && !id(reply_started) && !id(media_active);
-          then:
-            - script.execute: request_drop
-      - lambda: id(media_active) = true;
       - script.execute: set_music_level
       - script.execute: reset_led
     on_pause:
-      - script.execute: music_stopped
+      - script.execute: set_music_level
       # Pause is not idle — without this, MWW stays stopped after "pause the music".
       - script.execute: start_wake_word
       - script.execute: reset_led
     on_idle:
       - lambda: id(va_active) = false;
       # Pausing Sendspin music ends its stream, so it lands here.
-      - script.execute: music_stopped
+      - script.execute: set_music_level
       - script.execute: start_wake_word
       - script.execute: reset_led
 
@@ -439,9 +416,6 @@ voice_assistant:
   on_client_connected:
     - script.execute: start_wake_word
   on_client_disconnected:
-    # on_end does not run for a command that is cut off here.
-    - lambda: id(voice_command_open) = false;
-    - script.stop: drop_reply
     # Silencing an alarm or timer by voice works without Home Assistant.
     - if:
         condition:
@@ -450,15 +424,7 @@ voice_assistant:
           - script.execute: stop_wake_word
 
   on_listening:
-    # The previous command is over. Its drop_reply may still be waiting for a
-    # late reply, so leave that running.
-    - script.stop: close_voice_command
-    - lambda: |-
-        id(va_active) = true;
-        id(voice_command_open) = false;
-        id(reply_requested) = false;
-        id(drop_requested) = false;
-        id(reply_started) = false;
+    - lambda: id(va_active) = true;
     - script.execute: push_to_talk_timeout
     - light.turn_on:
         id: top_led
@@ -468,12 +434,7 @@ voice_assistant:
         brightness: 100%
         effect: listening
 
-  on_stt_end:
-    - lambda: id(voice_command_open) = true;
-
   on_stt_vad_end:
-    # Not only in on_stt_end: Home Assistant can change the volume before that runs.
-    - lambda: id(voice_command_open) = true;
     - script.stop: push_to_talk_timeout
     - light.turn_on:
         id: top_led
@@ -483,34 +444,18 @@ voice_assistant:
         brightness: 70%
         effect: processing
 
-  # The player has been given the reply; it may take seconds to arrive.
-  on_tts_end:
-    - lambda: id(reply_requested) = true;
-    - script.execute: new_reply
-  on_intent_progress:
-    # Only set when a streamed reply starts.
-    - if:
-        condition:
-          lambda: return !x.empty();
-        then:
-          - script.execute: new_reply
-
   on_end:
     # on_idle only runs when the player is IDLE. Pause + Assist chime ends
     # in PAUSED (or still ANNOUNCING until the chime finishes), so MWW never
     # came back. Wait until VA drops the mic; start_wake_word no-ops if a
     # continue-conversation turn is still capturing.
-    - script.execute: close_voice_command
     - wait_until:
         not:
           voice_assistant.is_running
     - script.execute: start_wake_word
 
   on_error:
-    - lambda: |-
-        id(va_active) = false;
-        id(voice_command_open) = false;
-    - script.stop: drop_reply
+    - lambda: id(va_active) = false;
     - script.execute: reset_led
     - script.execute: start_wake_word
 
@@ -1055,38 +1000,6 @@ globals:
     restore_value: false
     initial_value: "false"
 
-  # See drop_reply.
-  - id: voice_command_open
-    type: bool
-    restore_value: false
-    initial_value: "false"
-
-  - id: drop_requested
-    type: bool
-    restore_value: false
-    initial_value: "false"
-
-  - id: awaiting_late_reply
-    type: bool
-    restore_value: false
-    initial_value: "false"
-
-  - id: reply_requested
-    type: bool
-    restore_value: false
-    initial_value: "false"
-
-  - id: reply_started
-    type: bool
-    restore_value: false
-    initial_value: "false"
-
-  # Music is playing, also while a reply plays over it.
-  - id: media_active
-    type: bool
-    restore_value: false
-    initial_value: "false"
-
   - id: timer_alarm_active
     type: bool
     restore_value: false
@@ -1168,85 +1081,6 @@ interval:
 # --- Scripts ---
 
 script:
-  # A voice command that starts, stops or changes the volume of music on this
-  # speaker can be heard working, so the reply to it (words or a chime) is not
-  # played. The reply can take seconds to arrive, and stopping it before it plays
-  # would block the main loop until the download answers. The voice assistant
-  # follows its reply through the player's announcing state, so showing it that
-  # state for a moment frees it for the next command while the reply is awaited.
-  - id: drop_reply
-    mode: single
-    then:
-      - lambda: |-
-          id(drop_requested) = false;
-          id(awaiting_late_reply) = false;
-      # Let the state change that started this finish first.
-      - delay: 1ms
-      - wait_until:
-          condition:
-            lambda: |-
-              return id(reply_requested) || !id(voice_command_open) ||
-                     id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING;
-          timeout: 10s
-      - if:
-          condition:
-            lambda: |-
-              return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING ||
-                     (id(voice_command_open) && id(reply_requested) && !id(reply_started));
-          then:
-            - lambda: |-
-                auto *player = id(onju_media_player);
-                const auto state = player->state;
-                if (state != media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING) {
-                  player->state = media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING;
-                  player->publish_state();
-                  player->state = state;
-                  player->publish_state();
-                }
-                id(awaiting_late_reply) = true;
-            - wait_until:
-                condition:
-                  lambda: return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING;
-                timeout: 10s
-            - if:
-                condition:
-                  lambda: return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING;
-                then:
-                  - media_player.stop:
-                      id: onju_media_player
-                      announcement: true
-            - lambda: id(awaiting_late_reply) = false;
-
-  # drop_reply may still be waiting for the previous command's reply; new_reply
-  # then starts it again for this one.
-  - id: request_drop
-    then:
-      - lambda: id(drop_requested) = id(awaiting_late_reply);
-      - script.execute: drop_reply
-
-  # A new reply replaces one that is still downloading: do not drop it instead.
-  - id: new_reply
-    then:
-      - if:
-          condition:
-            lambda: return id(awaiting_late_reply);
-          then:
-            - script.stop: drop_reply
-            - lambda: id(awaiting_late_reply) = false;
-      - if:
-          condition:
-            lambda: return id(drop_requested);
-          then:
-            - script.execute: drop_reply
-
-  # Home Assistant may change the volume just after the pipeline has ended.
-  - id: close_voice_command
-    mode: restart
-    then:
-      - delay: 1500ms
-      # A drop_reply that has seen no reply yet ends with this.
-      - lambda: id(voice_command_open) = false;
-
   # LED priority: volume > alarm clock > timer alarm > voice pipeline > music/announcing > timer countdown > wake word > off
   - id: reset_led
     then:
@@ -1454,16 +1288,6 @@ script:
             - lambda: |-
                 if (TaskHandle_t task = xTaskGetHandle("mww"))
                   vTaskPrioritySet(task, 3);
-      - script.execute: set_music_level
-
-  - id: music_stopped
-    then:
-      - if:
-          condition:
-            lambda: return id(voice_command_open) && !id(reply_started) && id(media_active);
-          then:
-            - script.execute: request_drop
-      - lambda: id(media_active) = false;
       - script.execute: set_music_level
 
   # Music goes on quietly under alarms and replies. Pausing it would stop every

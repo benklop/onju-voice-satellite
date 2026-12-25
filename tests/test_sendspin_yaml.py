@@ -14,5 +14,5 @@ def test_only_mono_is_offered_before_the_component_starts():
 
 def test_music_can_come_from_sendspin_or_a_url():
     player = YAML[YAML.index("\nmedia_player:\n") :]
-    media = player.split("    media_pipeline:\n", 1)[1].split("    on_volume:", 1)[0]
+    media = player.split("    media_pipeline:\n", 1)[1].split("    on_announcement:", 1)[0]
     assert "- http_media_source" in media and "- sendspin_media_source" in media

@@ -16,10 +16,9 @@ def test_tones_are_mixed_with_music_not_queued_behind_it():
 
 def test_every_change_sets_the_music_level():
     player = YAML[YAML.index("\nmedia_player:\n") :].split("\n# --- Alerts", 1)[0]
-    for trigger in ("on_announcement", "on_play"):
+    for trigger in ("on_announcement", "on_play", "on_pause", "on_idle"):
         part = player.split(f"    {trigger}:\n", 1)[1].split("\n    on_", 1)[0]
         assert "script.execute: set_music_level" in part
-    assert "script.execute: set_music_level" in script("music_stopped")
     # Outside both branches: when ringing starts and when it ends.
     assert "\n      - script.execute: set_music_level" in script("update_stop_word")
 
@@ -30,7 +29,4 @@ def test_ringing_wins_over_a_reply():
 
 
 def test_nothing_makes_the_speaker_leave_its_group():
-    assert "MEDIA_PLAYER_COMMAND_STOP" not in YAML
-    # drop_reply stops the reply only.
-    assert YAML.count("media_player.stop") == 1
-    assert "announcement: true" in YAML.split("media_player.stop", 1)[1][:120]
+    assert "MEDIA_PLAYER_COMMAND_STOP" not in YAML and "media_player.stop" not in YAML
