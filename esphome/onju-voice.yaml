@@ -23,7 +23,7 @@ esphome:
   min_version: 2026.12.0  # required by esphome-audio-stack v2026.12.x
   project:
     name: benklop.onju_voice_satellite
-    version: "2.7.2"
+    version: "2.8.0-voip1"
   platformio_options:
     board_build.flash_mode: dio
     board_build.arduino.memory_type: qio_opi
@@ -128,6 +128,7 @@ wifi:
 captive_portal:
 
 api:
+  custom_services: true  # call actions for Home Assistant's VoIP Stack
   services:
     - service: set_alarm
       variables:
@@ -191,6 +192,8 @@ external_components:
   - source: github://benklop/esphome-audio-stack@port/v2026.12.2
     components: [esp_audio_stack, esp_afe]
     refresh: always
+  - source: github://n-IA-hane/esphome-voip-stack@v2026.12.2
+    components: [voip_stack]
 
 esp_afe:
   id: afe_processor
@@ -267,6 +270,8 @@ speaker:
       - id: media_mix
       - id: alert_mix
         buffer_duration: 500ms
+      - id: call_mix
+        buffer_duration: 128ms
 
   # Mixer and DAC are 48 kHz. Media/announcement pipelines request 48 kHz;
   # resamplers catch 16 kHz sources (RTTTL / VA audio).
@@ -291,6 +296,61 @@ speaker:
     sample_rate: 48000
     bits_per_sample: 16
     num_channels: 1
+
+  - platform: resampler
+    id: call_speaker
+    output_speaker: call_mix
+    buffer_duration: 128ms
+    task_stack_in_psram: true
+    sample_rate: 48000
+    bits_per_sample: 16
+    num_channels: 1
+
+# --- Calls ---
+# A SIP phone for Home Assistant's VoIP Stack integration, which registers it.
+# Without direct calls enabled, only that account can call this speaker.
+# Calls are not encrypted on the network.
+
+voip_stack:
+  id: phone
+  microphone: onju_mic
+  speaker: call_speaker
+  ha_integration:
+    auto_register: true
+  calling_timeout: 60s
+  ringing_timeout: 60s
+  buffers_in_psram: true
+  task_stacks_in_psram: true
+  # The AFE is fed on core 0.
+  tx_task_core: 1
+  audio:
+    codecs:
+      - codec: pcm
+        tx:
+          - {sample_rate: 16000, frame_ms: 20}
+          - {sample_rate: 16000, frame_ms: 10}
+          - {sample_rate: 48000, frame_ms: 10}
+        rx:
+          - {sample_rate: 48000, frame_ms: 10}
+          - {sample_rate: 48000, frame_ms: 20}
+          - {sample_rate: 16000, frame_ms: 20}
+          - {sample_rate: 16000, frame_ms: 10}
+  on_calling:
+    - script.execute: call_changed
+  on_dest_ringing:
+    - script.execute: call_changed
+  on_ringing:
+    - script.execute: call_changed
+    - script.execute: ring
+  on_in_call:
+    - script.execute: call_changed
+    - script.execute: call_started
+  on_hangup:
+    - script.execute: call_ended
+  on_call_failed:
+    - script.execute: call_ended
+  on_idle:
+    - script.execute: call_ended
 
 # --- Music and replies ---
 # Sendspin is Music Assistant's synchronised playback: speakers can be grouped
@@ -693,23 +753,17 @@ binary_sensor:
                     else:
                       - if:
                           condition:
-                            lambda: |-
-                              return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_PLAYING;
+                            lambda: return id(phone).is_active();
                           then:
-                            - lambda: |-
-                                id(onju_media_player)
-                                  ->make_call()
-                                  .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_PAUSE)
-                                  .perform();
-                          else:
                             - if:
-                                condition: voice_assistant.is_running
+                                condition:
+                                  voip_stack.is_ringing:
                                 then:
-                                  - voice_assistant.stop:
-                                  - lambda: id(va_active) = false;
-                                  - script.execute: reset_led
+                                  - voip_stack.answer_call:
                                 else:
-                                  - voice_assistant.start:
+                                  - voip_stack.stop:
+                          else:
+                            - script.execute: tap_without_alert
       - min_length: 1000ms
         max_length: 5000ms
         then:
@@ -721,6 +775,14 @@ binary_sensor:
                          id(alarm_dismiss_mode).current_option() == "Touch = snooze, hold = stop";
               then:
                 - script.execute: alarm_clock_dismiss
+              else:
+                - if:
+                    condition:
+                      and:
+                        - lambda: return !id(alarm_active) && !id(timer_alarm_active);
+                        - voip_stack.is_ringing:
+                    then:
+                      - voip_stack.decline_call:
 
   - platform: gpio
     id: mute_switch
@@ -729,13 +791,28 @@ binary_sensor:
       mode: INPUT_PULLUP
     name: Disable wake word
     on_press:
+      - script.execute: mute_call
       - script.execute: stop_wake_word
     on_release:
+      - script.execute: mute_call
       - script.execute: start_wake_word
 
 # --- Switches ---
 
 switch:
+  - platform: voip_stack
+    # Off by default: when on, a caller can listen in without anyone answering.
+    auto_answer:
+      name: Auto Answer Calls
+      icon: mdi:phone-in-talk
+      entity_category: config
+      restore_mode: RESTORE_DEFAULT_OFF
+    dnd:
+      name: Do Not Disturb
+      icon: mdi:phone-off
+      entity_category: config
+      restore_mode: RESTORE_DEFAULT_OFF
+
   - platform: template
     name: Use Wake Word
     id: use_wake_word
@@ -1052,7 +1129,9 @@ interval:
             deaf_checks = 0;
           }
           const bool ringing = id(alarm_active) || id(timer_alarm_active);
-          const bool wanted = !id(mute_switch).state && id(use_wake_word).state &&
+          // The wake word rests during a call.
+          const bool wanted = !id(phone).is_in_call() &&
+                              !id(mute_switch).state && id(use_wake_word).state &&
                               (ringing || api::global_api_server->is_connected());
           // A turn also runs without a mic while thinking or replying; that
           // only counts once it has lasted longer than any real one.
@@ -1081,7 +1160,7 @@ interval:
 # --- Scripts ---
 
 script:
-  # LED priority: volume > alarm clock > timer alarm > voice pipeline > music/announcing > timer countdown > wake word > off
+  # LED priority: volume > alarm clock > timer alarm > call > voice pipeline > music/announcing > timer countdown > wake word > off
   - id: reset_led
     then:
       - if:
@@ -1116,9 +1195,9 @@ script:
                       else:
                         - if:
                             condition:
-                              lambda: return id(va_active);
+                              lambda: return id(va_active) || id(phone).is_active();
                             then:
-                              []
+                              - script.execute: show_call_light
                             else:
                               - if:
                                   condition:
@@ -1183,6 +1262,128 @@ script:
                                                     else:
                                                       - light.turn_off: top_led
 
+  # Centre pad when nothing rings and no call is active.
+  - id: tap_without_alert
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_PLAYING;
+          then:
+            - lambda: |-
+                id(onju_media_player)
+                  ->make_call()
+                  .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_PAUSE)
+                  .perform();
+          else:
+            - if:
+                condition: voice_assistant.is_running
+                then:
+                  - voice_assistant.stop:
+                  - lambda: id(va_active) = false;
+                  - script.execute: reset_led
+                else:
+                  - voice_assistant.start:
+
+  - id: call_changed
+    then:
+      - script.execute: mute_call
+      - script.execute: set_music_level
+      - script.execute: reset_led
+
+  # The mute switch also silences calls.
+  - id: mute_call
+    then:
+      - if:
+          condition:
+            and:
+              - binary_sensor.is_on: mute_switch
+              - lambda: return id(phone).is_active();
+          then:
+            - microphone.mute: onju_mic
+          else:
+            - microphone.unmute: onju_mic
+
+  - id: ring
+    mode: single
+    then:
+      - while:
+          condition:
+            voip_stack.is_ringing:
+          then:
+            # An alarm or timer goes first.
+            - if:
+                condition:
+                  lambda: return !id(alarm_active) && !id(timer_alarm_active);
+                then:
+                  - rtttl.play: "Ring:d=16,o=6,b=180:e,g,e,g,e,g,e,g,8p,e,g,e,g,e,g,e,g"
+                  - script.execute: yield_to_tone
+            - delay: 3500ms
+
+  - id: stop_ringing
+    then:
+      - script.stop: ring
+      - if:
+          condition:
+            lambda: return !id(alarm_active) && !id(timer_alarm_active);
+          then:
+            - rtttl.stop:
+
+  - id: call_started
+    then:
+      - script.execute: stop_ringing
+      - micro_wake_word.stop
+      - voice_assistant.stop:
+      - lambda: id(va_active) = false;
+      - script.execute: reset_led
+      # Nobody answered by hand: say that the microphone is on.
+      - if:
+          condition:
+            lambda: return id(phone).was_auto_answered() && !id(alarm_active) && !id(timer_alarm_active);
+          then:
+            - wait_until:
+                condition:
+                  not:
+                    rtttl.is_playing:
+                timeout: 1s
+            - rtttl.play: "Auto:d=8,o=6,b=200:c,g"
+
+  - id: call_ended
+    mode: restart
+    then:
+      # A second call that fails must not end the first.
+      - if:
+          condition:
+            lambda: return id(phone).is_active();
+          then:
+            - script.stop: call_ended
+      - script.execute: stop_ringing
+      - script.execute: call_changed
+      # Also gives the wake word its usual priority back.
+      - script.execute: update_stop_word
+      - wait_until:
+          condition:
+            not:
+              microphone.is_capturing:
+          timeout: 3s
+      - script.execute: start_wake_word
+
+  - id: show_call_light
+    then:
+      - if:
+          condition:
+            lambda: return id(phone).is_active();
+          then:
+            - light.turn_on:
+                id: top_led
+                red: 0%
+                green: 100%
+                blue: 20%
+                brightness: !lambda "return id(phone).is_in_call() ? 0.4f : 1.0f;"
+                effect: !lambda |-
+                  if (id(phone).is_in_call()) return "None";
+                  return id(phone).is_ringing() ? "pulse" : "slow_pulse";
+
   - id: timer_alarm
     mode: single
     then:
@@ -1245,6 +1446,8 @@ script:
             and:
               - binary_sensor.is_off: mute_switch
               - switch.is_on: use_wake_word
+              - not:
+                  voip_stack.is_in_call:
           then:
             # Duplex: MWW already holds the mic during playback. Starting
             # again overflows the ring buffer.
@@ -1272,6 +1475,8 @@ script:
             and:
               - binary_sensor.is_off: mute_switch
               - switch.is_on: use_wake_word
+              - not:
+                  voip_stack.is_in_call:
           then:
             - micro_wake_word.start
             - script.execute: reset_led
@@ -1297,6 +1502,9 @@ script:
       - mixer_speaker.apply_ducking:
           id: media_mix
           decibel_reduction: !lambda |-
+            // The other side would hear it too.
+            if (id(phone).is_active())
+              return 51;
             if (id(alarm_active) || id(timer_alarm_active))
               return 35;
             return id(onju_media_player).state == media_player::MediaPlayerState::MEDIA_PLAYER_STATE_ANNOUNCING ? 20 : 0;
