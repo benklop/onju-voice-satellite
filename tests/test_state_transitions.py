@@ -83,6 +83,15 @@ class Device:
             self.mic_capturing = True
             self._log("mww.start")
 
+    @property
+    def stop_word_enabled(self):
+        """update_stop_word: the "stop" model only runs while something rings"""
+        return self.alarm_active or self.timer_alarm_active
+
+    def restart_wake_word(self):
+        self.stop_wake_word()
+        self.start_wake_word()
+
     def stop_wake_word(self):
         self.mww = MWWState.STOPPED
         # Firmware only calls micro_wake_word.stop; VA/PTT may still own the mic.
@@ -98,8 +107,15 @@ class Device:
         self.start_wake_word()
 
     def on_wake_word_detected(self):
-        """MWW detects wake word"""
+        """MWW detects a wake word, or "stop" while something rings"""
         self._log("on_wake_word_detected")
+        if self.alarm_active or self.timer_alarm_active:
+            if self.alarm_active:
+                self.alarm_clock_dismiss()
+            if self.timer_alarm_active:
+                self.dismiss_alarm()
+            self.restart_wake_word()
+            return
         self.voice_assistant = VoiceAssistantState.LISTENING
         self.mww = MWWState.STOPPED
         self.i2s_user = I2SUser.MICROPHONE
@@ -215,7 +231,11 @@ class Device:
         self._log("alarm_ring")
         self.alarm_active = True
         self.alarm_snoozed = False
-        self.stop_wake_word()
+        if self.voice_assistant != VoiceAssistantState.IDLE:
+            self.on_va_end()
+        if self.timer_alarm_active:
+            self.dismiss_alarm()
+        self.start_wake_word()
 
     def alarm_snooze(self):
         """Snooze the alarm clock"""
@@ -276,6 +296,7 @@ class Device:
         self._log("on_timer_finished")
         self.active_timer_count = max(0, self.active_timer_count - 1)
         self.timer_alarm_active = True
+        self.start_wake_word()
 
     def on_timer_cancelled(self):
         """Voice assistant timer cancelled"""
@@ -286,6 +307,7 @@ class Device:
         """Center touch or HA dismisses alarm"""
         self._log("dismiss_alarm")
         self.timer_alarm_active = False
+        self.start_wake_word()
 
 
 # --- State transition tests ---
@@ -750,7 +772,7 @@ class TestAlarmClockLifecycle:
 
         d.alarm_ring()
         assert d.alarm_active is True
-        assert d.mww == MWWState.STOPPED
+        assert d.mww == MWWState.RUNNING
 
         d.alarm_clock_dismiss()
         assert d.alarm_active is False
@@ -766,7 +788,7 @@ class TestAlarmClockLifecycle:
 
         d.alarm_ring()
         assert d.alarm_active is True
-        assert d.mww == MWWState.STOPPED
+        assert d.mww == MWWState.RUNNING
 
         d.alarm_snooze()
         assert d.alarm_active is False
@@ -777,7 +799,7 @@ class TestAlarmClockLifecycle:
         d.alarm_ring()
         assert d.alarm_active is True
         assert d.alarm_snoozed is False
-        assert d.mww == MWWState.STOPPED
+        assert d.mww == MWWState.RUNNING
 
         d.alarm_clock_dismiss()
         assert d.alarm_active is False
@@ -831,14 +853,45 @@ class TestAlarmClockLifecycle:
         assert d.alarm_snoozed is False
         assert d.alarm_enabled is True
 
-    def test_alarm_ring_stops_wake_word(self):
-        """Alarm ring still stops MWW (exclusive attention, not a bus limit)"""
+    def test_voice_silences_alarm(self):
+        """Any wake word or "stop" ends a ringing alarm without starting a turn"""
+        d = Device(use_wake_word=True)
+        d.on_client_connected()
+        assert d.stop_word_enabled is False
+        d.alarm_ring()
+        assert d.stop_word_enabled is True
+        d.on_wake_word_detected()
+        assert d.alarm_active is False
+        assert d.stop_word_enabled is False
+        assert d.voice_assistant == VoiceAssistantState.IDLE
+        assert d.mww == MWWState.RUNNING
+
+    def test_voice_silences_timer(self):
+        d = Device(use_wake_word=True, active_timer_count=1)
+        d.on_client_connected()
+        d.on_timer_finished()
+        assert d.mww == MWWState.RUNNING
+        d.on_wake_word_detected()
+        assert d.timer_alarm_active is False
+        assert d.voice_assistant == VoiceAssistantState.IDLE
+        assert d.mww == MWWState.RUNNING
+
+    def test_alarm_during_voice_turn_listens_again(self):
+        d = Device(use_wake_word=True)
+        d.on_client_connected()
+        d.on_wake_word_detected()
+        d.alarm_ring()
+        assert d.voice_assistant == VoiceAssistantState.IDLE
+        assert d.mww == MWWState.RUNNING
+
+    def test_alarm_ring_keeps_wake_word(self):
+        """MWW keeps running so the alarm can be stopped by voice"""
         d = Device(use_wake_word=True)
         d.on_client_connected()
         assert d.mww == MWWState.RUNNING
 
         d.alarm_ring()
-        assert d.mww == MWWState.STOPPED
+        assert d.mww == MWWState.RUNNING
 
     def test_alarm_dismiss_restarts_wake_word(self):
         """After dismiss, MWW restarts if conditions are met"""
