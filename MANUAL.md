@@ -11,6 +11,7 @@ Detailed guides for the Onju Voice ESPHome firmware. For installation and projec
 - [Voice Alarm Scheduling](#voice-alarm-scheduling)
 - [Timers](#timers)
 - [Music Streaming](#music-streaming)
+- [Calls](#calls)
 - [Firmware Updates](#firmware-updates)
 - [Touch Controls](#touch-controls)
 - [LED States](#led-states)
@@ -264,13 +265,19 @@ The `Timer Status` text sensor reports:
 
 The Onju Voice appears as a standard Home Assistant media player. You can stream audio to it from any HA integration that supports media players — Music Assistant, Spotify, TTS, media browser, etc.
 
+### Speaker groups and stereo pairs
+
+With Music Assistant 2.11 or newer the speaker is also found as a Sendspin player. Sendspin players stay in step with each other, so they can be grouped or joined as a stereo pair: open one speaker's settings in Music Assistant, then **Output protocols**, the menu of its Sendspin output, **Make multi-channel player…**.
+
+Sendspin is still marked as a preview by both projects. Any Music Assistant server on your network can find and play to the speaker.
+
 ### Duplex playback
 
 The mic stays up while music or TTS plays. Say the wake word during playback; you do not have to tap first.
 
-Software echo cancellation (ESP-SR) is on the mic path. It is not an XMOS chip: barge-in works, wake word during loud music is not guaranteed. If it misses, tap the center pad — that still stops music and starts listening.
+Software echo cancellation (ESP-SR) is on the mic path. It is not an XMOS chip: barge-in works, wake word during loud music is not guaranteed. If it misses, tap the center pad: once to pause the music, again to start listening.
 
-Alarms and timers keep listening too, so you can say "stop".
+Alarms and timers keep listening too, so you can say "stop". Music plays on quietly while they ring.
 
 ### Music playback light
 
@@ -279,6 +286,19 @@ The teal LED during music playback can be toggled with the **Music Playback Ligh
 ### Speaker sound
 
 The **Speaker EQ** switch evens out the sound of the Nest Mini shell: more bass and treble, less boxy. It is on by default and can be switched while something plays.
+
+## Calls
+
+The speaker is also a phone for the [VoIP Stack](https://github.com/n-IA-hane/esphome-intercom) integration, which has to be installed in Home Assistant (2026.11.1 or newer). Use both in the same version: this firmware has v2026.12.2.
+
+- **Incoming call**: it rings and pulses green. Tap the center pad to answer, or hold it for a second to decline. It gives up after a minute.
+- **During a call**: steady green. Tap the center pad to hang up. Music is silent and the wake word is off until the call ends.
+- **Mute switch**: also silences you in a call; you still hear the other side.
+- **Alarms and timers** still ring during a call. Dismiss them by touch, not by voice.
+
+**Do Not Disturb** refuses calls. **Auto Answer Calls** is off by default: with it on, someone who calls can hear the room without anyone answering. The speaker plays two short notes when that happens.
+
+Calls are not encrypted on your network. Only calls that come through Home Assistant are accepted.
 
 ## Firmware Updates
 
@@ -296,13 +316,16 @@ Upgrading from tetele's Arduino config needs a USB flash: ESP-IDF cannot OTA ove
 | **Right touch** | Volume up | Always (hold to repeat) |
 | **Center tap** | Snooze or dismiss | Alarm ringing (depends on dismiss mode) |
 | **Center tap** | Dismiss | Timer alarm ringing |
-| **Center tap** | Stop | Media playing |
+| **Center tap** | Answer | Call ringing |
+| **Center tap** | Hang up | In a call, or calling |
+| **Center tap** | Pause | Media playing |
 | **Center tap** | Cancel | Voice assistant active |
 | **Center tap** | Push-to-talk | Idle |
 | **Center long press** (1-5s) | Dismiss alarm | Alarm ringing, "Touch = snooze, hold = stop" mode |
-| **Mute switch** | Toggle wake word | Hardware switch (GPIO38) |
+| **Center long press** (1-5s) | Decline | Call ringing |
+| **Mute switch** | Toggle wake word; silences you in a call | Hardware switch (GPIO38) |
 
-The center touch follows a priority cascade: alarm → timer → media → voice → push-to-talk.
+The center touch follows a priority cascade: alarm → timer → call → media → voice → push-to-talk.
 
 ## LED States
 
@@ -316,10 +339,13 @@ The center touch follows a priority cascade: alarm → timer → media → voice
 | Green | Flicker | Speaking (TTS response) |
 | Teal | Flicker | Playing media/music |
 | Orange | Proportional bar | Timer countdown |
+| Green | Bright pulse | Incoming call |
+| Green | Slow pulse | Calling someone |
+| Green | Steady | In a call |
 | Red | Pulse | Timer alarm ringing |
 | Red | Fast blink | Alarm clock ringing |
 | Green | Flash | Alarm confirmed / snoozed |
 | White | Proportional | Volume level (2s after adjustment) |
 | Off | — | Idle (wake word light disabled) |
 
-**LED priority** (highest to lowest): Volume → Alarm clock → Timer alarm → Voice pipeline → Media/TTS → Timer countdown → Wake word → Off.
+**LED priority** (highest to lowest): Volume → Alarm clock → Timer alarm → Call → Voice pipeline → Media/TTS → Timer countdown → Wake word → Off.

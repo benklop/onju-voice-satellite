@@ -30,8 +30,9 @@ def test_inference_yields_to_the_tone_only_while_ringing():
     )
     assert "vTaskPrioritySet(task, 3)" in update.split("          else:\n")[1]
     assert "vTaskPrioritySet(task, 1)" in tone
-    # Every play is directly followed by it.
-    assert YAML.count("- rtttl.play:") == YAML.count("- script.execute: yield_to_tone\n            - wait_until:")
+    # Every play is directly followed by it. The wake word is off for the auto-answer tone.
+    plays = [YAML[m.start() :].split("- script.execute: ", 1)[1] for m in re.finditer("- rtttl.play:(?! \"Auto:)", YAML)]
+    assert len(plays) == 3 and all(p.startswith("yield_to_tone\n") for p in plays)
 
 
 def test_tones_give_the_shared_volume_back():
